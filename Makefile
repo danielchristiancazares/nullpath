@@ -23,11 +23,13 @@ BIN := bin
 APP := $(BIN)/nullpath
 TEST := $(BIN)/bh_sanity_test
 TEST_DERIVS := $(BIN)/bh_kerr_derivs
+TEST_EXACT := $(BIN)/schwarzschild_exact_test
 RENDER := $(BIN)/render
 
 APP_EXE := $(APP)$(EXEEXT)
 TEST_EXE := $(TEST)$(EXEEXT)
 TEST_DERIVS_EXE := $(TEST_DERIVS)$(EXEEXT)
+TEST_EXACT_EXE := $(TEST_EXACT)$(EXEEXT)
 RENDER_EXE := $(RENDER)$(EXEEXT)
 
 .PHONY: all app test run-test clean debug
@@ -63,6 +65,19 @@ ifeq ($(OS),Windows_NT)
 	@pwsh -NoProfile -Command "$$env:BH_NUM_RAYS='$(BH_NUM_RAYS)'; & '$(TEST_EXE)'"
 else
 	BH_NUM_RAYS=$(BH_NUM_RAYS) ./$(TEST_EXE)
+endif
+
+# Closed-form scattering against proven values (tests/schwarzschild_golden.h)
+.PHONY: test-exact run-exact
+test-exact: $(BIN)
+	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude -DBLACKHOLE_NO_MAIN \
+		tests/schwarzschild_exact_test.cu schwarzschild_blackhole.cu -o $(TEST_EXACT)
+
+run-exact: test-exact
+ifeq ($(OS),Windows_NT)
+	@pwsh -NoProfile -Command "& '$(TEST_EXACT_EXE)'"
+else
+	./$(TEST_EXACT_EXE)
 endif
 
 # Analytic derivative self-test (host-only)

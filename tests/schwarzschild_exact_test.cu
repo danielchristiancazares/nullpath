@@ -1,0 +1,155 @@
+// Holds the Schwarzschild closed form to proven values, to exact integer arithmetic and to scale
+// invariance. The expected answers never come from an integrator or from the code under test.
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+#include <cuda_runtime.h>
+
+#include "../include/bh_common.h"
+#include "../include/bh_types.h"
+#include "../include/bh_schwarzschild.h"
+
+__global__ void precomputeGeodesicsKernel(float mass, const float* impact_parameters,
+                                          float* deflection_angles, float* bending_angles,
+                                          float* closest_approaches, int* ray_status, int num_rays);
+
+struct GoldenRow { float M, b; int escapes; double dphi, alpha, r_min; };
+#include "schwarzschild_golden.h"
+
+static const double ANGLE_TOL = 2e-14;  // radians, FP64
+static const double RADIUS_TOL = 2e-15; // relative, FP64
+static const int FLOAT_TOL = 1;         // float steps, in the stored table
+
+__global__ void orbitKernel(const GoldenRow* rows, SchwarzschildOrbit* out, int n) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) out[i] = schwarzschild_orbit(rows[i].M, rows[i].b);
+}
+
+struct Table { std::vector<float> dphi, alpha, r_min; std::vector<int> status; };
+
+static Table run_kernel(float M, const std::vector<float>& b) {
+    const int n = (int)b.size();
+    Table t{std::vector<float>(n), std::vector<float>(n), std::vector<float>(n), std::vector<int>(n)};
+    float* d; int* s; // d holds b, dphi, alpha, r_min back to back
+    BH_CUDA_CHECK(cudaMalloc(&d, 4 * n * sizeof(float)));
+    BH_CUDA_CHECK(cudaMalloc(&s, n * sizeof(int)));
+    BH_CUDA_CHECK(cudaMemcpy(d, b.data(), n * sizeof(float), cudaMemcpyHostToDevice));
+    precomputeGeodesicsKernel<<<(n + 255) / 256, 256>>>(M, d, d + n, d + 2 * n, d + 3 * n, s, n);
+    BH_CUDA_CHECK(cudaGetLastError());
+    BH_CUDA_CHECK(cudaDeviceSynchronize());
+    BH_CUDA_CHECK(cudaMemcpy(t.dphi.data(), d + n, n * sizeof(float), cudaMemcpyDeviceToHost));
+    BH_CUDA_CHECK(cudaMemcpy(t.alpha.data(), d + 2 * n, n * sizeof(float), cudaMemcpyDeviceToHost));
+    BH_CUDA_CHECK(cudaMemcpy(t.r_min.data(), d + 3 * n, n * sizeof(float), cudaMemcpyDeviceToHost));
+    BH_CUDA_CHECK(cudaMemcpy(t.status.data(), s, n * sizeof(int), cudaMemcpyDeviceToHost));
+    BH_CUDA_CHECK(cudaFree(d));
+    BH_CUDA_CHECK(cudaFree(s));
+    return t;
+}
+
+static int32_t bits(float x) { int32_t i; std::memcpy(&i, &x, 4); return i; }
+static float from_bits(int32_t i) { float x; std::memcpy(&x, &i, 4); return x; }
+static int64_t steps(float a, float b) { // float32 steps between two values; both NaN counts as equal
+    return std::isnan(a) && std::isnan(b) ? 0 : std::isnan(a) || std::isnan(b) ? INT32_MAX : std::llabs((int64_t)bits(a) - bits(b));
+}
+
+// Exact fate near b_crit: a float is a 24-bit integer times a power of two, so both sides fit in int64.
+static int true_status(float M, float b) {
+    int em, eb;
+    const int64_t m = (int64_t)std::ldexp(std::frexp(M, &em), 24), n = (int64_t)std::ldexp(std::frexp(b, &eb), 24);
+    if (eb - em < 0 || eb - em > 5) std::abort();
+    return ((n * n) << (2 * (eb - em))) > 27 * m * m ? 0 : 1;
+}
+
+static int failed = 0;
+static void verdict(bool ok, const char* what) {
+    std::printf("[%s] %s\n", ok ? "pass" : "FAIL", what);
+    failed += !ok;
+}
+
+int main() {
+    int devices = 0;
+    cudaGetDeviceCount(&devices);
+    if (devices <= 0) { std::puts("[skip] No CUDA device detected."); return 0; }
+    const int n = sizeof(GOLDEN) / sizeof(GOLDEN[0]);
+
+    // 1. FP64 values, on the GPU and on the CPU
+    std::vector<SchwarzschildOrbit> gpu(n);
+    GoldenRow* d_rows; SchwarzschildOrbit* d_out;
+    BH_CUDA_CHECK(cudaMalloc(&d_rows, sizeof(GOLDEN)));
+    BH_CUDA_CHECK(cudaMalloc(&d_out, n * sizeof(SchwarzschildOrbit)));
+    BH_CUDA_CHECK(cudaMemcpy(d_rows, GOLDEN, sizeof(GOLDEN), cudaMemcpyHostToDevice));
+    orbitKernel<<<1, 256>>>(d_rows, d_out, n);
+    BH_CUDA_CHECK(cudaDeviceSynchronize());
+    BH_CUDA_CHECK(cudaMemcpy(gpu.data(), d_out, n * sizeof(SchwarzschildOrbit), cudaMemcpyDeviceToHost));
+    BH_CUDA_CHECK(cudaFree(d_rows));
+    BH_CUDA_CHECK(cudaFree(d_out));
+    for (int side = 0; side < 2; ++side) {
+        double angle = 0, radius = 0; int wrong = 0;
+        for (int i = 0; i < n; ++i) {
+            const GoldenRow& g = GOLDEN[i];
+            const SchwarzschildOrbit o = side ? schwarzschild_orbit(g.M, g.b) : gpu[i];
+            wrong += o.status != (g.escapes ? RayStatus::Escaped : RayStatus::Captured);
+            wrong += std::isnan(o.alpha) != !g.escapes;
+            angle = std::fmax(angle, std::isnan(o.dphi) ? INFINITY : std::fabs(o.dphi - g.dphi));
+            if (g.escapes) angle = std::fmax(angle, std::isnan(o.alpha) ? INFINITY : std::fabs(o.alpha - g.alpha));
+            radius = std::fmax(radius, std::fabs(o.r_min / g.r_min - 1.0));
+        }
+        char line[200];
+        std::snprintf(line, sizeof line, "%s FP64, %d proven rows: %d wrong fates, angle error %.1e rad (max %.0e), r_min error %.1e (max %.0e)",
+                      side ? "CPU" : "GPU", n, wrong, angle, ANGLE_TOL, radius, RADIUS_TOL);
+        verdict(!wrong && angle <= ANGLE_TOL && radius <= RADIUS_TOL, line);
+    }
+
+    // 2. What the table actually stores
+    int64_t worst = 0; int wrong = 0;
+    for (int i = 0; i < n; ++i) {
+        const GoldenRow& g = GOLDEN[i];
+        const Table t = run_kernel(g.M, {g.b});
+        wrong += t.status[0] != !g.escapes;
+        for (int64_t s : {steps(t.dphi[0], (float)g.dphi), steps(t.alpha[0], (float)g.alpha), steps(t.r_min[0], (float)g.r_min)})
+            worst = s > worst ? s : worst;
+    }
+    char line[200];
+    std::snprintf(line, sizeof line, "stored table, same rows: %d wrong fates, at most %lld float step(s) off (max %d)", wrong, (long long)worst, FLOAT_TOL);
+    verdict(!wrong && worst <= FLOAT_TOL, line);
+
+    // 3. The 4,000 floats nearest b_crit at eight masses, against integer arithmetic
+    int undecided = 0, total = 0;
+    wrong = 0;
+    for (float M : {0.001f, 0.03f, 0.1f, 1.0f, 3.0f, 10.0f, 100.0f, 1e6f}) {
+        const int32_t c = bits((float)(std::sqrt(27.0) * M));
+        std::vector<float> b;
+        for (int k = -2000; k < 2000; ++k) b.push_back(from_bits(c + k));
+        const Table t = run_kernel(M, b);
+        for (size_t i = 0; i < b.size(); ++i, ++total) {
+            undecided += t.status[i] > 1;
+            wrong += t.status[i] <= 1 && t.status[i] != true_status(M, b[i]);
+        }
+    }
+    std::snprintf(line, sizeof line, "%d floats nearest b_crit: %d wrong, %d undecided", total, wrong, undecided);
+    verdict(!wrong && !undecided, line);
+
+    // 4. Changing the unit of length by a power of two is exact in floating point, so no angle bit may move
+    std::vector<float> b;
+    for (int i = 0; i <= 20000; ++i) b.push_back((float)(std::sqrt(27.0) * 0.3 * std::pow(20 / 0.3, i / 20000.0)));
+    const Table one = run_kernel(1.0f, b);
+    int moved = 0;
+    for (int k : {-40, -20, -3, 1, 7, 40}) {
+        const float s = std::ldexp(1.0f, k);
+        std::vector<float> scaled(b);
+        for (float& x : scaled) x *= s;
+        const Table t = run_kernel(s, scaled);
+        for (size_t i = 0; i < b.size(); ++i)
+            moved += t.status[i] != one.status[i] || bits(t.dphi[i]) != bits(one.dphi[i]) || t.r_min[i] != one.r_min[i] * s ||
+                     (t.status[i] == 0 && bits(t.alpha[i]) != bits(one.alpha[i]));
+    }
+    std::snprintf(line, sizeof line, "%d rays at M = 2^-40 ... 2^40: %d differ from M = 1", (int)b.size() * 6, moved);
+    verdict(!moved, line);
+
+    std::puts(failed ? "[FAIL] schwarzschild_exact_test" : "[pass] schwarzschild_exact_test");
+    return failed ? 1 : 0;
+}

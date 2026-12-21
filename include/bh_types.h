@@ -292,8 +292,8 @@ struct GeodesicLookupTable {
      * @brief Array of total deflection angles.
      *
      * Size: num_entries elements.
-     * The total change in phi from start to end of integration.
-     * For escaped rays, this is the total angle swept.
+     * The total change in phi: from infinity back to infinity for escaped rays,
+     * from infinity to the horizon for captured rays.
      * Units: radians.
      *
      * @note For a ray that comes from infinity, turns, and escapes,
@@ -318,13 +318,8 @@ struct GeodesicLookupTable {
      * @brief Array of closest approach radii.
      *
      * Size: num_entries elements.
-     * The minimum r reached during integration. For escaped rays with
-     * b > b_crit, this is the turning point radius.
-     * For captured rays, this is typically close to Rs.
+     * The turning radius for escaped rays, and Rs for captured rays.
      * Units: geometric units.
-     *
-     * @note For escaped rays, an analytic formula may provide higher
-     *       accuracy than the numerically tracked minimum.
      */
     float* closest_approaches;
 
@@ -335,8 +330,9 @@ struct GeodesicLookupTable {
      * Integer codes matching RayStatus enum values:
      * - 0: Escaped
      * - 1: Captured
-     * - 2: PhotonSphere
-     * - 3: Inconclusive
+     *
+     * precomputeGeodesics() never writes PhotonSphere or Inconclusive: b^2 = 27 M^2
+     * has no nonzero floating-point solution, so every photon does one or the other.
      *
      * @note Uses int rather than RayStatus enum for CUDA compatibility.
      */

@@ -18,6 +18,8 @@
  * - Automatic singularity avoidance near horizon and poles
  * - Fixed-step RK4 integration with external step size control
  * - Device-only integration functions for CUDA kernel use
+ * - Closed-form scattering of photons from infinity (schwarzschild_orbit), with no
+ *   integration at all
  *
  * @note Coordinates: Schwarzschild (t, r, theta, phi).
  * @note Metric signature: (-,+,+,+).
@@ -292,6 +294,129 @@ __device__ inline bool integrateGeodesic(GeodesicState& state,
     // Returns true if integration can continue, false if it should stop
     return (state.r > metric.Rs + 0.001f &&
             state.theta > 0.001f && state.theta < BH_PI - 0.001f);
+}
+
+/* ============================================================================
+ * CLOSED-FORM SCATTERING OF PHOTONS FROM INFINITY
+ * ============================================================================
+ *
+ * With u = M/r and beta = b/M, a null geodesic obeys
+ *
+ *   (du/dphi)^2 = P(u) = 1/beta^2 - u^2 + 2 u^3 .
+ *
+ * Between infinity (u = 0) and the horizon (u = 1/2), P is smallest at the photon
+ * sphere u = 1/3, where it equals 1/beta^2 - 1/27. So a photon from infinity turns
+ * back when b^2 > 27 M^2 and is captured when b^2 < 27 M^2. Nothing has to be
+ * integrated to know which, and the angle swept is one elliptic integral.
+ */
+
+/**
+ * @brief What a photon arriving from infinity does.
+ */
+struct SchwarzschildOrbit {
+    RayStatus status; ///< Escaped or Captured. Never PhotonSphere or Inconclusive.
+    double r_min;     ///< Turning radius if escaped, Rs if captured.
+    double dphi;      ///< Angle swept, infinity to infinity if escaped, infinity to Rs if captured.
+    double alpha;     ///< Bending angle dphi - pi if escaped, NaN if captured.
+};
+
+/**
+ * @brief b^2 - 27 M^2, with the correct sign.
+ *
+ * For float inputs the sign is exact, not just accurate: b*b has at most 48
+ * significant bits and 27*M*M at most 53, so FP64 holds both without rounding, and
+ * rounding their difference cannot change its sign. The result is never zero for
+ * nonzero inputs because sqrt(27) is irrational.
+ *
+ * The fma terms are zero for float inputs. For double inputs they restore the
+ * rounding error of the products.
+ */
+__host__ __device__ inline double schwarzschild_barrier(double M, double b) {
+    const double bb = b * b, mm = M * M, cc = 27.0 * mm;
+    const double err = fma(b, b, -bb) - (fma(27.0, mm, -cc) + 27.0 * fma(M, M, -mm));
+    return (bb - cc) + err;
+}
+
+/**
+ * @brief Carlson's symmetric elliptic integral R_F(x, y, z) by duplication.
+ *
+ * Each pass brings the arguments four times closer together. The loop stops once
+ * the fifth-order tail is good to FP64, which needs a factor of at least
+ * (3 * 2^-53)^(-1/6) = 380; 500 leaves a margin.
+ *
+ * @see Carlson (1995), Numerical computation of real or complex elliptic integrals.
+ */
+__host__ __device__ inline double bh_carlson_rf(double x, double y, double z) {
+    const double x0 = x, y0 = y, A0 = (x + y + z) / 3.0;
+    const double spread = 500.0 * fmax(fabs(A0 - x), fmax(fabs(A0 - y), fabs(A0 - z)));
+    double A = A0, scale = 1.0;
+    for (int i = 0; i < 40 && spread * scale >= A; ++i) {
+        const double sx = sqrt(x), sy = sqrt(y), sz = sqrt(z);
+        const double lam = sx * (sy + sz) + sy * sz;
+        x = 0.25 * (x + lam);
+        y = 0.25 * (y + lam);
+        z = 0.25 * (z + lam);
+        A = 0.25 * (A + lam);
+        scale *= 0.25;
+    }
+    const double X = (A0 - x0) * scale / A, Y = (A0 - y0) * scale / A, Z = -(X + Y);
+    const double E2 = X * Y - Z * Z, E3 = X * Y * Z;
+    return (1.0 + E2 * (-1.0 / 10.0 + E2 / 24.0 - 3.0 * E3 / 44.0) + E3 / 14.0) / sqrt(A);
+}
+
+/**
+ * @brief Fate, turning radius and swept angle of a photon arriving from infinity.
+ *
+ * Depends on M and b only through b/M, apart from the unit of r_min. No step size,
+ * step limit, tolerance or start radius is involved. Absolute error in dphi is about
+ * 1e-14 for every b, including the floats next to b_crit.
+ *
+ * @param M Black hole mass, > 0.
+ * @param b Impact parameter L/E. Only its magnitude matters.
+ */
+__host__ __device__ inline SchwarzschildOrbit schwarzschild_orbit(double M, double b) {
+    const double sqrt2 = 1.414213562373095048801689, sqrt3 = 1.732050807568877293527446;
+    SchwarzschildOrbit o;
+    b = fabs(b);
+    const double D = schwarzschild_barrier(M, b);
+
+    if (D > 0.0) {
+        // P has three real roots u1 < 0 < u2 < 1/3 < u3, and the photon turns at u2. Near
+        // b_crit u2 and u3 merge, so the roots and their gaps are written as products of
+        // sines: subtracting two rounded roots would lose every digit there.
+        const double s = sqrt(D), c = 3.0 * sqrt3 * M;
+        const double eps = (2.0 / 3.0) * atan2(s, c), psi = (2.0 / 3.0) * atan2(c, s);
+        const double sh = (2.0 / 3.0) * sin(0.5 * psi);
+        const double u1 = -sh * sin(BH_PI_D / 3.0 - 0.5 * psi);
+        const double u2 = sh * sin(BH_PI_D / 3.0 + 0.5 * psi);
+        const double u3 = (0.5 + cos(psi)) / 3.0;
+        const double u3_u2 = sin(eps) / sqrt3, u2_u1 = sin(psi) / sqrt3;
+        o.status = RayStatus::Escaped;
+        o.r_min = M / u2;
+        o.dphi = 2.0 * sqrt2 * bh_carlson_rf(-u1 * u3_u2 / u2, u2_u1 * u3_u2 / u2, u3 * u2_u1 / u2);
+        o.alpha = o.dphi - BH_PI_D;
+        return o;
+    }
+
+    o.status = RayStatus::Captured;
+    o.r_min = 2.0 * M;
+    o.alpha = NAN;
+    if (b == 0.0) {
+        o.dphi = 0.0; // radial infall
+        return o;
+    }
+    // P has one real root u1 < 0 and a complex pair p +- i sqrt(q2): Carlson's reduction
+    // with a quadratic factor, over 0 < u < 1/2.
+    const double eta = (2.0 / 3.0) * asinh(sqrt(-D) / b);
+    const double ch = cosh(eta), shh = sinh(eta);
+    const double u1 = 1.0 / 6.0 - ch / 3.0, p = (1.0 + ch) / 6.0, q2 = shh * shh / 12.0;
+    const double C = q2 - p * (0.5 - p);
+    const double root = sqrt((p * p + q2) * ((0.5 - p) * (0.5 - p) + q2));
+    const double S = C > 0.0 ? 2.0 * (root + C) : 0.5 * q2 / (root - C); // equal; pick the sum
+    const double t = sqrt(0.5 - u1) + sqrt(-u1);
+    const double U = 4.0 * S * t * t, d = 2.0 * (p - u1), V = sqrt(d * d + 4.0 * q2);
+    o.dphi = 2.0 * sqrt2 * bh_carlson_rf(U, U - 4.0 * q2 / (d + V), U + d + V);
+    return o;
 }
 
 #endif // BH_SCHWARZSCHILD_H

@@ -17,125 +17,24 @@
 
 // (Types moved to include/bh_types.h)
 
-
-// Analytic turning radius r_min(b) for Schwarzschild equatorial photons
-// Solves r^3 - b^2 r + b^2 Rs = 0 using trigonometric closed form.
-// Returns true and sets rmin when b > b_crit; returns false if no turning point (b <= b_crit).
-__device__ __host__ inline bool schwarzschild_rmin_analytic(float Rs, float b, float* rmin_out) {
-    if (Rs <= 0.0f || b <= 0.0f || rmin_out == nullptr) return false;
-    const double beta = (double)b / (double)Rs; // dimensionless b/Rs
-    const double beta_crit = 0.5 * 3.0 * sqrt(3.0); // (3√3/2)
-    if (beta <= beta_crit) return false; // no turning point outside horizon
-    const double p = -beta * beta;
-    const double A = 2.0 * sqrt(-p / 3.0);         // = 2 beta / sqrt(3)
-    double cosarg = -(3.0 * sqrt(3.0)) / (2.0 * beta); // = -beta_crit/beta ∈ [-1, 0)
-    if (cosarg < -1.0) cosarg = -1.0; if (cosarg > 1.0) cosarg = 1.0;
-    const double ang = (1.0 / 3.0) * acos(cosarg);
-    const double u = A * cos(ang); // largest real root in u = r/Rs
-    *rmin_out = (float)(u * (double)Rs);
-    return isfinite(*rmin_out) && *rmin_out > Rs;
-}
-
-// Schwarzschild geodesic integration lives in include/bh_schwarzschild.h
+// Schwarzschild geodesics, integrated and closed form, live in include/bh_schwarzschild.h
 
 // (GeodesicLookupTable moved to include/bh_types.h)
 
-// CUDA kernel to precompute geodesic deflection data
-__global__ 
-void precomputeGeodesicsKernel(float mass, float r_start, float* impact_parameters, 
-                              float* deflection_angles, float* closest_approaches,
-                              int* ray_status, int num_rays) {
+// CUDA kernel: fate, swept angle, bending angle and closest approach of photons from infinity.
+// Every value is closed form (schwarzschild_orbit), so there is no step size, step limit or start radius.
+__global__
+void precomputeGeodesicsKernel(float mass, const float* impact_parameters,
+                               float* deflection_angles, float* bending_angles, float* closest_approaches,
+                               int* ray_status, int num_rays) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= num_rays) return;
-    
-    SchwarzschildMetric metric(mass);
-    float b = impact_parameters[idx]; // Impact parameter
-    
-    // Initialize geodesic for light ray from infinity
-    GeodesicState state;
-    state.r = r_start;  // Start from "infinity"
-    state.theta = PI_F / 2.0f;  // Equatorial plane
-    state.phi = 0.0f;
-    state.t = 0.0f;
-    
-    // Initial 4-momentum for photon (null geodesic)
-    float energy = 1.0f;            // Photon energy at infinity (E)
-    state.pt = -energy;             // p_t = -E (conserved)
-    state.pphi = b * energy;        // p_φ = L = bE (conserved)
-    state.ptheta = 0.0f;            // Equatorial plane
 
-    // Radial momentum from null Hamiltonian: H = ½ g^{μν} p_μ p_ν = 0
-    float r = state.r;
-    float A = 1.0f - metric.Rs / r;
-    float L = state.pphi;
-    float pr_squared = (energy * energy) / (A * A) - (L * L) / (A * r * r);
-    state.pr = -sqrtf(fmaxf(0.0f, pr_squared)); // Negative: ingoing from infinity
-    
-    float min_r = state.r;
-    float total_phi_change = 0.0f;
-    float prev_phi = state.phi;
-    bool escaped = false;
-    float prev_r = state.r;
-    float prev_pr = state.pr;
-    
-    // Integrate geodesic with radius-aware step scaling (larger steps far away)
-    for (int step = 0; step < MAX_INTEGRATION_STEPS; step++) {
-        // Aggressive far-field stepping: up to 100x base step when r >> Rs
-        float scale = fminf(100.0f, fmaxf(1.0f, state.r / (0.5f * metric.Rs)));
-        float h = INTEGRATION_STEP_SIZE * scale;
-        if (!integrateGeodesic(state, metric, h)) {
-            break; // final classification done after loop
-        }
-        
-        // Track minimum approach (refined at turning point)
-        min_r = fminf(min_r, state.r);
-        if (prev_pr < 0.0f && state.pr > 0.0f) {
-            float denom = (state.pr - prev_pr);
-            if (fabsf(denom) > 1e-12f) {
-                float alpha = (-prev_pr) / denom; // fraction from prev to curr where p_r=0
-                alpha = fminf(fmaxf(alpha, 0.0f), 1.0f);
-                float r_turn = prev_r + alpha * (state.r - prev_r);
-                min_r = fminf(min_r, r_turn);
-            }
-        }
-        prev_r = state.r;
-        prev_pr = state.pr;
-        
-        // Track total deflection angle
-        float phi_diff = state.phi - prev_phi;
-        // Handle phi wraparound
-        if (phi_diff > PI_F) phi_diff -= 2.0f * PI_F;
-        if (phi_diff < -PI_F) phi_diff += 2.0f * PI_F;
-        total_phi_change += phi_diff;
-        prev_phi = state.phi;
-        
-        // Check if ray escaped to infinity
-        if (state.r > r_start + 1.0f && state.pr > 0) {
-            escaped = true;
-            break;
-        }
-    }
-    
-    // Store results (with turning-point refinement for escaped rays)
-    deflection_angles[idx] = total_phi_change;
-    float rmin_out = min_r;
-    if (escaped) {
-        float r_an = 0.0f;
-        if (schwarzschild_rmin_analytic(metric.Rs, b, &r_an)) {
-            rmin_out = r_an; // exact turning radius (GeoKerr convention)
-        }
-    }
-    closest_approaches[idx] = rmin_out;
-    
-    if (escaped || (state.r > r_start + 1.0f && state.pr > 0)) {
-        ray_status[idx] = 0; // Escaped to infinity (definitive)
-    } else if (state.r <= metric.Rs + 0.01f) {
-        ray_status[idx] = 1; // Captured by black hole
-    } else if (fabsf(min_r - PHOTON_SPHERE_MULTIPLIER * metric.Rs) < 0.01f * metric.Rs) {
-        ray_status[idx] = 2; // Near photon sphere
-    } else {
-        ray_status[idx] = 3; // Inconclusive within step budget
-    }
+    const SchwarzschildOrbit orbit = schwarzschild_orbit(mass, impact_parameters[idx]);
+    deflection_angles[idx] = (float)orbit.dphi;
+    bending_angles[idx] = (float)orbit.alpha; // pi was subtracted in FP64: weak bending keeps every float digit
+    closest_approaches[idx] = (float)orbit.r_min;
+    ray_status[idx] = (int)orbit.status;
 }
 
 // Host function to precompute geodesic lookup table
@@ -180,17 +79,15 @@ GeodesicLookupTable* precomputeGeodesics(float mass, int num_rays) {
         h_impact_params[i] = b_min * powf(b_max / b_min, t);
     }
 
-    float r_start = 1000.0f;
-    float min_start = 1.2f * b_max;
-    if (min_start > r_start) r_start = min_start;
-    
     // Allocate device memory
     float *d_impact_params = nullptr, *d_deflection_angles = nullptr, *d_closest_approaches = nullptr;
+    float *d_bending_angles = nullptr;
     int *d_ray_status = nullptr;
     auto cleanup_device = [&]() {
         if (d_impact_params) cudaFree(d_impact_params);
         if (d_deflection_angles) cudaFree(d_deflection_angles);
         if (d_closest_approaches) cudaFree(d_closest_approaches);
+        if (d_bending_angles) cudaFree(d_bending_angles);
         if (d_ray_status) cudaFree(d_ray_status);
     };
 
@@ -201,6 +98,8 @@ GeodesicLookupTable* precomputeGeodesics(float mass, int num_rays) {
     if (err) { fprintf(stderr, "cudaMalloc d_deflection_angles failed: %s\n", cudaGetErrorString(err)); cleanup_device(); delete table; return nullptr; }
     err = cudaMalloc(&d_closest_approaches, num_rays * sizeof(float));
     if (err) { fprintf(stderr, "cudaMalloc d_closest_approaches failed: %s\n", cudaGetErrorString(err)); cleanup_device(); delete table; return nullptr; }
+    err = cudaMalloc(&d_bending_angles, num_rays * sizeof(float));
+    if (err) { fprintf(stderr, "cudaMalloc d_bending_angles failed: %s\n", cudaGetErrorString(err)); cleanup_device(); delete table; return nullptr; }
     err = cudaMalloc(&d_ray_status, num_rays * sizeof(int));
     if (err) { fprintf(stderr, "cudaMalloc d_ray_status failed: %s\n", cudaGetErrorString(err)); cleanup_device(); delete table; return nullptr; }
 
@@ -213,7 +112,7 @@ GeodesicLookupTable* precomputeGeodesics(float mass, int num_rays) {
     int num_blocks = (num_rays + block_size - 1) / block_size;
     
     precomputeGeodesicsKernel<<<num_blocks, block_size>>>(
-        mass, r_start, d_impact_params, d_deflection_angles, d_closest_approaches, 
+        mass, d_impact_params, d_deflection_angles, d_bending_angles, d_closest_approaches,
         d_ray_status, num_rays);
     
     // Check for launch errors and synchronize
@@ -232,6 +131,8 @@ GeodesicLookupTable* precomputeGeodesics(float mass, int num_rays) {
     // Copy results back to host
     err = cudaMemcpy(h_deflection_angles.data(), d_deflection_angles, num_rays * sizeof(float), cudaMemcpyDeviceToHost);
     if (err) { fprintf(stderr, "cudaMemcpy D2H deflection_angles failed: %s\n", cudaGetErrorString(err)); cleanup_device(); delete table; return nullptr; }
+    err = cudaMemcpy(h_bending_angles.data(), d_bending_angles, num_rays * sizeof(float), cudaMemcpyDeviceToHost);
+    if (err) { fprintf(stderr, "cudaMemcpy D2H bending_angles failed: %s\n", cudaGetErrorString(err)); cleanup_device(); delete table; return nullptr; }
     err = cudaMemcpy(h_closest_approaches.data(), d_closest_approaches, num_rays * sizeof(float), cudaMemcpyDeviceToHost);
     if (err) { fprintf(stderr, "cudaMemcpy D2H closest_approaches failed: %s\n", cudaGetErrorString(err)); cleanup_device(); delete table; return nullptr; }
     err = cudaMemcpy(h_ray_status.data(), d_ray_status, num_rays * sizeof(int), cudaMemcpyDeviceToHost);
@@ -247,14 +148,6 @@ GeodesicLookupTable* precomputeGeodesics(float mass, int num_rays) {
     memcpy(table->impact_parameters, h_impact_params.data(), num_rays * sizeof(float));
     memcpy(table->deflection_angles, h_deflection_angles.data(), num_rays * sizeof(float));
     memcpy(table->closest_approaches, h_closest_approaches.data(), num_rays * sizeof(float));
-    // Compute bending alpha = total_phi_change - pi for escaped rays; NaN otherwise
-    for (int i = 0; i < num_rays; ++i) {
-        if (h_ray_status[i] == 0) {
-            h_bending_angles[i] = h_deflection_angles[i] - PI_F;
-        } else {
-            h_bending_angles[i] = NAN;
-        }
-    }
     memcpy(table->bending_angles, h_bending_angles.data(), num_rays * sizeof(float));
     memcpy(table->ray_status, h_ray_status.data(), num_rays * sizeof(int));
     
@@ -294,19 +187,17 @@ int main() {
     printf("Precomputation took %ld ms\n", duration.count());
     
     // Analysis results
-    int captured = 0, escaped = 0, photon_sphere = 0;
+    int captured = 0, escaped = 0;
     for (int i = 0; i < num_geodesics; i++) {
         switch (table->ray_status[i]) {
             case 0: escaped++; break;
             case 1: captured++; break;
-            case 2: photon_sphere++; break;
         }
     }
     
     printf("\nResults for mass %.2f solar masses:\n", black_hole_mass);
     printf("Escaped rays: %d (%.1f%%)\n", escaped, 100.0f * escaped / num_geodesics);
     printf("Captured rays: %d (%.1f%%)\n", captured, 100.0f * captured / num_geodesics);
-    printf("Photon sphere: %d (%.1f%%)\n", photon_sphere, 100.0f * photon_sphere / num_geodesics);
     
     // Clean up
     delete[] table->impact_parameters;

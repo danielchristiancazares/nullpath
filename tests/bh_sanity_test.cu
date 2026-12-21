@@ -9,9 +9,9 @@
 #include "../include/bh_schwarzschild.h"
 
 // Link against the Schwarzschild implementation unit.
-__global__ void precomputeGeodesicsKernel(float mass, float r_start, float* impact_parameters,
-                                          float* deflection_angles, float* closest_approaches,
-                                          int* ray_status, int num_rays);
+__global__ void precomputeGeodesicsKernel(float mass, const float* impact_parameters,
+                                          float* deflection_angles, float* bending_angles,
+                                          float* closest_approaches, int* ray_status, int num_rays);
 GeodesicLookupTable* precomputeGeodesics(float mass, int num_rays);
 
 static bool nearly_equal(float a, float b, float rel_tol) {
@@ -71,18 +71,17 @@ int main() {
 
     float bL = table->impact_parameters[idx_last_non_esc];
     float bR = table->impact_parameters[idx_escape];
-    float b_max = table->impact_parameters[table->num_entries - 1];
-    float r_start = std::max(1000.0f, 1.2f * b_max);
 
     // Refine b_crit by bisection using the same CUDA kernel on a single ray
     auto classify_one = [&](float b, float mass, int& status_out, float& rmin_out) {
-        float* d_b = nullptr; float* d_defl = nullptr; float* d_rmin = nullptr; int* d_stat = nullptr;
+        float* d_b = nullptr; float* d_defl = nullptr; float* d_bend = nullptr; float* d_rmin = nullptr; int* d_stat = nullptr;
         BH_CUDA_CHECK(cudaMalloc(&d_b, sizeof(float)));
         BH_CUDA_CHECK(cudaMalloc(&d_defl, sizeof(float)));
+        BH_CUDA_CHECK(cudaMalloc(&d_bend, sizeof(float)));
         BH_CUDA_CHECK(cudaMalloc(&d_rmin, sizeof(float)));
         BH_CUDA_CHECK(cudaMalloc(&d_stat, sizeof(int)));
         BH_CUDA_CHECK(cudaMemcpy(d_b, &b, sizeof(float), cudaMemcpyHostToDevice));
-        precomputeGeodesicsKernel<<<1,1>>>(mass, r_start, d_b, d_defl, d_rmin, d_stat, 1);
+        precomputeGeodesicsKernel<<<1,1>>>(mass, d_b, d_defl, d_bend, d_rmin, d_stat, 1);
         BH_CUDA_CHECK(cudaGetLastError());
         BH_CUDA_CHECK(cudaDeviceSynchronize());
         int st = 0; float rmin = 0.0f;
@@ -90,6 +89,7 @@ int main() {
         BH_CUDA_CHECK(cudaMemcpy(&rmin, d_rmin, sizeof(float), cudaMemcpyDeviceToHost));
         BH_CUDA_CHECK(cudaFree(d_b));
         BH_CUDA_CHECK(cudaFree(d_defl));
+        BH_CUDA_CHECK(cudaFree(d_bend));
         BH_CUDA_CHECK(cudaFree(d_rmin));
         BH_CUDA_CHECK(cudaFree(d_stat));
         status_out = st; rmin_out = rmin;
