@@ -1,15 +1,15 @@
 # NullPath — CUDA/C++ Null‑Geodesic Tracer and Renderer
 
-NullPath is a CUDA/C++ prototype that integrates photon paths (null geodesics) in curved spacetime and renders black‑hole imagery. It includes an RK4 integrator, precomputed deflection/bending tables, a thin‑disk renderer with progressive accumulation, and sanity tests. Schwarzschild is the validated core; Kerr support is experimental (finite‑difference metric derivatives pending analytic forms).
+NullPath is a CUDA/C++ prototype that integrates photon paths (null geodesics) in curved spacetime and renders black‑hole imagery. It includes an RK4 integrator, precomputed deflection/bending tables, a thin‑disk renderer with progressive accumulation, and tests. Black holes without spin (Schwarzschild) and with spin (Kerr) are both checked against proven values.
 
 ## Quickstart
 - Build renderer: `make render-fast`
-- Render a still: `./bin/render --w 1280 --h 720 --samples 4 --out frame.ppm`
-- Kerr preview: `./bin/render --spin 0.9 --w 1920 --h 1080 --samples 4 --spp-total 16 --checkpoint-every 4 --out kerr.ppm`
+- Render a still: `./bin/render --w 1280 --h 720 --samples 4 --theta 80 --disk-gain 800 --tonemap reinhard --out frame.ppm`
+- Kerr preview: `./bin/render --spin 0.9 --w 1920 --h 1080 --samples 4 --spp-total 16 --checkpoint-every 4 --theta 80 --disk-gain 800 --tonemap reinhard --out kerr.ppm`
 - Tone mapping (recommended): `./bin/render --tonemap reinhard --gamma 2.2 --exposure 0.7 --out frame_tm.ppm`
  - Einstein ring demo (point source at infinity):
    `./bin/render --bg point --bg-sigma 0.3 --bg-bright 6 --no-disk --theta 80 --fov 55 --tonemap reinhard --gamma 2.2 --exposure 0.7 --out ring_demo.ppm`
-- Tests: `make quick-test` (honors `BH_NUM_RAYS`)
+- Tests: `make quick-test run-exact run-derivs run-capture run-sky run-picture` (`quick-test` honors `BH_NUM_RAYS`)
 - Build app: `make app`
 - Run demo: `./bin/nullpath`
 
@@ -51,7 +51,7 @@ Notes
 - Units: geometric (G=c=1). Rs=2M, so r_ph=1.5 Rs and b_crit=(3√3/2)Rs.
 - Mass: the renderer works in units of M, and in those units every mass looks the same. `--mass` is accepted but does not change the picture.
 - Magenta pixels: rays the integrator could not follow to the end. The renderer prints how many there are; there should be none.
-- Camera frame: static observer outside the ergosphere; consider ZAMO for deep Kerr placements (see TODOs in AGENTS.md).
+- Camera frame: at rest outside the ergosphere. Inside it, and everywhere with `--mode accurate`, a camera without angular momentum (ZAMO), which the hole's spin drags along.
 
 ### Output Mapping Controls
 - `--exposure EV` sets exposure in EV stops (scale = 2^EV). Default `0`.
@@ -66,4 +66,4 @@ Notes
 ### Disk Controls
 - The disk turns toward +phi and reaches from the last stable orbit to 40 M. That orbit follows the spin: 6 M without spin, 2.3 M at `--spin 0.9`, 8.7 M at `--spin -0.9` (a hole turning against the disk).
 - `--disk-max-orders N` accumulate up to N equatorial crossings (N=1 shows only the direct image; N=2/3 reveals higher‑order arcs).
-- `--disk-gain x` scales disk brightness; `--no-disk` disables disk shading entirely.
+- `--disk-gain x` scales disk brightness. At the default `1` the disk is nearly black next to the sky; about `800` with `--tonemap reinhard` shows it well. `--no-disk` disables disk shading entirely.
