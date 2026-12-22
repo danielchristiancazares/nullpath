@@ -26,7 +26,7 @@ struct RenderParams {
     float turns = 1.0f;     // camera turns around BH over all frames
     float phi0_deg = 0.0f;  // starting azimuth
     const char* out_pat = "frame_%05d.ppm"; // used when frames > 1
-    float spin = 0.0f;      // a/M in [0,1)
+    float spin = 0.0f;      // a/M between -1 and 1; negative: the hole turns against the disk
     int spp_total = 0;      // total spp across passes (0 => just 'samples')
     int checkpoint_every = 0; // checkpoint every K passes (0 => final only)
     int check_invariants = 0; // 1 = track Hamiltonian/E/Lz drift and report
@@ -55,13 +55,6 @@ constexpr float OFF_AXIS = BH_FP64_GEODESIC ? 1e-4f : 2e-3f;
 
 __device__ __host__ inline float3 make_float3_clamped(float x, float y, float z) {
     return make_float3(fminf(fmaxf(x, 0.f), 1.f), fminf(fmaxf(y, 0.f), 1.f), fminf(fmaxf(z, 0.f), 1.f));
-}
-
-__device__ inline float wrap_pi(float x) {
-    float twopi = 2.0f * BH_PI;
-    x = fmodf(x + BH_PI, twopi);
-    if (x < 0.0f) x += twopi;
-    return x - BH_PI;
 }
 
 // (Kerr metric, camera init, and Doppler are provided by headers)
@@ -473,6 +466,10 @@ int main(int argc, char** argv) {
     const double horizon_Rs = 0.5 * (1.0 + sqrt(1.0 - (double)params.spin * params.spin));
     if (params.r_cam <= horizon_Rs) {
         std::fprintf(stderr, "The camera is inside the black hole. Its horizon is at %g Rs.\n", horizon_Rs);
+        return 1;
+    }
+    if (!(params.theta_deg >= 0.0f && params.theta_deg <= 180.0f)) {
+        std::fprintf(stderr, "Invalid camera angle; expected 0 (north pole) to 180 degrees.\n");
         return 1;
     }
     if (params.fov_y_deg <= 0.0f || params.fov_y_deg >= 179.0f) {
