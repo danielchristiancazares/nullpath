@@ -233,8 +233,20 @@ static int check_disk(const char* spin, const char* mode) {
     return !ok;
 }
 
-int main() {
+// No camera can stay at rest inside the horizon, which is at 1 Rs without spin and at 0.53 Rs at spin 0.998
+static int check_horizon() {
     int wrong = 0;
+    for (const char* spin : {"0", "0.998"}) {
+        const char* args[] = {"render", "--w", "8", "--h", "8", "--rcam", "0.6", "--spin", spin, "--out", PICTURE};
+        const bool drawn = render_main(11, const_cast<char**>(args)) == 0;
+        std::printf("[picture] spin %s, camera at 0.6 Rs: %s\n", spin, drawn ? "drawn" : "refused");
+        wrong += drawn != (std::atof(spin) > 0.9);
+    }
+    return wrong;
+}
+
+int main() {
+    int wrong = check_horizon();
     for (const char* mode : {"balanced", "accurate"}) {
         wrong += check_without_spin("80", "14", "1", "gradient", mode);
         wrong += check_without_spin("130", "40", "3", "gradient", mode);

@@ -466,6 +466,11 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "Spin must satisfy |a/M| < 1.\n");
         return 1;
     }
+    const double horizon_Rs = 0.5 * (1.0 + sqrt(1.0 - (double)params.spin * params.spin));
+    if (params.r_cam <= horizon_Rs) {
+        std::fprintf(stderr, "The camera is inside the black hole. Its horizon is at %g Rs.\n", horizon_Rs);
+        return 1;
+    }
     if (params.fov_y_deg <= 0.0f || params.fov_y_deg >= 179.0f) {
         std::fprintf(stderr, "Invalid FOV; expected (0, 179) degrees.\n");
         return 1;
