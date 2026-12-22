@@ -108,7 +108,7 @@ Implements geodesic integration in Kerr spacetime (Boyer-Lindquist coordinates):
    a. Compute the direction the pixel looks in; the photon seen there travels the opposite way
    b. Transform to local tetrad (static or ZAMO)
    c. Initialize GeodesicState with covariant momenta, in units of M (the kernel is never told the mass)
-   d. Decide from the constants of motion whether the ray falls into the hole: if so, the pixel is black
+   d. Decide from the constants of motion whether the ray falls into the hole: if so, the pixel is black unless the disk is in front
    e. Integrate geodesic (backward ray tracing) until it can no longer cross the disk:
       - Check for disk crossings (equatorial plane)
       - Accumulate disk emission with Doppler beaming
@@ -206,7 +206,7 @@ Integration does not decide the shadow: `kerr_photon_captured()` has already don
 - Captured ray: inside the inner edge of the disk
 - Escaping ray: moving outward beyond the outer edge of the disk
 
-An escaping ray that reaches the horizon, a pole or `MAX_INTEGRATION_STEPS` first is a numerical failure, not a physical outcome. `render.cu` paints it magenta and reports how many there were.
+A ray stopped before that, at the horizon, at a pole or by `MAX_INTEGRATION_STEPS`, is a numerical failure, not a physical outcome. `render.cu` paints it magenta and reports how many there were.
 
 ## Camera Models
 

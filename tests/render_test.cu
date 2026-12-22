@@ -83,7 +83,7 @@ static int check_without_spin(const char* theta, const char* mode) {
     for (int y = 0; y < H; ++y) {
         for (int x = 0; x < W; ++x) {
             const Seen s = follow(x, y, std::atof(theta) * BH_PI_D / 180.0);
-            if (s.unsure || (s.captured == (s.disk > 0.0))) continue;
+            if (s.unsure || (!s.captured && s.disk == 0.0)) continue; // an edge, or the sky
             ++checked;
             wrong += std::abs(rgb[3 * (y * W + x)] - level(s.disk)) > 1;
         }

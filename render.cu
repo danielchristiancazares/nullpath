@@ -335,15 +335,15 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
         #endif
 
         float3 color;
-        if (captured) {
-            color = make_float3(0,0,0);
-        } else if (!finished) {
+        if (!finished) {
             // Out of steps, or the integrator gave up, before every disk crossing was found. That is no result, so it
             // gets a color no scene contains, and render_one() reports how many rays it happened to.
             color = make_float3(1,0,1);
             atomicAdd(unfinished, 1ull);
         } else if (orders > 0 && disk_on) {
-            color = disk_rgb;
+            color = disk_rgb; // it hides whatever is behind it, the hole included
+        } else if (captured) {
+            color = make_float3(0,0,0);
         } else {
             if (check_inv && inv_max3) {
                 #if BH_FP64_GEODESIC
