@@ -26,6 +26,7 @@ TEST_DERIVS := $(BIN)/bh_kerr_derivs
 TEST_EXACT := $(BIN)/schwarzschild_exact_test
 TEST_CAPTURE := $(BIN)/bh_kerr_capture
 TEST_PICTURE := $(BIN)/render_test
+TEST_PICTURE32 := $(BIN)/render_test32
 RENDER := $(BIN)/render
 
 APP_EXE := $(APP)$(EXEEXT)
@@ -34,6 +35,7 @@ TEST_DERIVS_EXE := $(TEST_DERIVS)$(EXEEXT)
 TEST_EXACT_EXE := $(TEST_EXACT)$(EXEEXT)
 TEST_CAPTURE_EXE := $(TEST_CAPTURE)$(EXEEXT)
 TEST_PICTURE_EXE := $(TEST_PICTURE)$(EXEEXT)
+TEST_PICTURE32_EXE := $(TEST_PICTURE32)$(EXEEXT)
 RENDER_EXE := $(RENDER)$(EXEEXT)
 
 .PHONY: all app test run-test clean debug
@@ -108,16 +110,19 @@ else
 	./$(TEST_CAPTURE_EXE)
 endif
 
-# Rendered pictures against what an upright camera must see
+# Rendered pictures against what an upright camera must see, with rays in FP64 and in FP32
 .PHONY: test-picture run-picture
 test-picture: $(BIN)
 	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude tests/render_test.cu -o $(TEST_PICTURE)
+	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude -DBH_FP64_GEODESIC=0 tests/render_test.cu -o $(TEST_PICTURE32)
 
 run-picture: test-picture
 ifeq ($(OS),Windows_NT)
 	@pwsh -NoProfile -Command "& '$(TEST_PICTURE_EXE)'"
+	@pwsh -NoProfile -Command "& '$(TEST_PICTURE32_EXE)'"
 else
 	./$(TEST_PICTURE_EXE)
+	./$(TEST_PICTURE32_EXE)
 endif
 
 clean:

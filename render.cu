@@ -126,9 +126,8 @@ __device__ inline void atomicMaxFloat(float* addr, float val) {
 // (Kerr derivatives/integrator provided by headers)
 
 // Turn a ray that is aimed at the spin axis aside, so that it passes OFF_AXIS from it. Units of M.
-template <typename State>
-__device__ inline void keep_off_axis(State& st, double a) {
-    const double s = sin((double)st.theta), pth = st.ptheta, L0 = st.pphi;
+__device__ inline void keep_off_axis(GeodesicStateD& st, double a) {
+    const double s = sin(st.theta), pth = st.ptheta, L0 = st.pphi;
     const double least = OFF_AXIS * sqrt(pth * pth + L0 * L0 / (s * s));
     if (fabs(L0) >= least) return;
     const double L = copysign(least, L0);
@@ -192,19 +191,19 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
         float n_theta = cam_y;
         float n_phi = -cam_x;
 
-        #if BH_FP64_GEODESIC
-        GeodesicStateD state;
-        bool static_ok = kerr_static_timelike((double)M, (double)a, (double)r_cam, (double)theta_cam);
-        if (camera_mode == 1 || !static_ok) {
-            state = init_ray_from_camera_zamo_d((double)M, (double)a, (double)r_cam, (double)theta_cam, (double)phi_cam,
-                                                (double)n_r, (double)n_theta, (double)n_phi);
+        // The photon at the camera is FP64 in both builds; only the way back is FP32 in the fast one
+        GeodesicStateD camera;
+        if (camera_mode == 1 || !kerr_static_timelike(M, a, r_cam, theta_cam)) {
+            camera = init_ray_from_camera_zamo_d(M, a, r_cam, theta_cam, phi_cam, n_r, n_theta, n_phi);
         } else {
-            state = init_ray_from_camera_general_d((double)M, (double)a, (double)r_cam, (double)theta_cam, (double)phi_cam,
-                                                   (double)n_r, (double)n_theta, (double)n_phi);
+            camera = init_ray_from_camera_general_d(M, a, r_cam, theta_cam, phi_cam, n_r, n_theta, n_phi);
         }
         // The constants of motion decide the shadow. Integration only has to find where the ray crosses the disk.
-        keep_off_axis(state, a);
-        const bool captured = kerr_photon_captured(M, a, state.r, state.theta, state.pt, state.ptheta, state.pphi);
+        keep_off_axis(camera, a);
+        const bool captured = kerr_photon_captured(M, a, camera.r, camera.theta, camera.pt, camera.ptheta, camera.pphi);
+
+        #if BH_FP64_GEODESIC
+        GeodesicStateD state = camera;
         double pt0 = state.pt;
         double pphi0 = state.pphi;
         double min_r = state.r;
@@ -273,9 +272,10 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
             prev_state = state;
         }
         #else
-        GeodesicState state = init_ray_from_camera_general(M, a, r_cam, theta_cam, phi_cam, n_r, n_theta, n_phi);
-        keep_off_axis(state, a);
-        const bool captured = kerr_photon_captured(M, a, state.r, state.theta, state.pt, state.ptheta, state.pphi);
+        GeodesicState state;
+        state.r = (float)camera.r; state.theta = (float)camera.theta; state.phi = (float)camera.phi;
+        state.pt = (float)camera.pt; state.pr = (float)camera.pr;
+        state.ptheta = (float)camera.ptheta; state.pphi = (float)camera.pphi;
         float pt0 = state.pt;
         float pphi0 = state.pphi;
         float min_r = state.r;

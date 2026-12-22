@@ -399,75 +399,6 @@ __device__ inline bool integrateGeodesicKerr(GeodesicState& st, float M, float a
 }
 
 /* ============================================================================
- * CAMERA INITIALIZATION (FP32)
- * ============================================================================
- */
-
-/**
- * @brief Initialize a ray from a static observer camera in Kerr spacetime.
- *
- * Constructs the geodesic state of a photon at a camera at (r_cam, theta_cam, phi_cam),
- * travelling in the local direction (n_r, n_theta, n_phi).
- *
- * The static observer has 4-velocity u^mu proportional to the timelike Killing
- * vector (1, 0, 0, 0). This observer is only valid outside the ergosphere
- * where g_{tt} < 0.
- *
- * An orthonormal tetrad is constructed and the local direction components
- * are transformed to covariant 4-momentum.
- *
- * @param M Black hole mass.
- * @param a Spin parameter.
- * @param r_cam Camera radial position.
- * @param theta_cam Camera polar angle.
- * @param phi_cam Camera azimuthal angle.
- * @param n_r Local radial direction component (positive for a photon leaving the hole).
- * @param n_theta Local polar direction component, toward +theta.
- * @param n_phi Local azimuthal direction component, toward +phi.
- * @return Initialized GeodesicState ready for integration.
- *
- * @warning Only valid outside the ergosphere. Use kerr_static_timelike() to check.
- * @see init_ray_from_camera_zamo_d for ZAMO camera (valid inside ergosphere).
- */
-__device__ __host__ inline GeodesicState init_ray_from_camera_general(float M, float a,
-                                                                     float r_cam,
-                                                                     float theta_cam,
-                                                                     float phi_cam,
-                                                                     float n_r, float n_theta, float n_phi) {
-    GeodesicState s;
-    s.t = 0.0f; s.r = r_cam; s.theta = theta_cam; s.phi = phi_cam;
-
-    float g_tt, g_tphi, g_phiphi, g_rr, g_thth;
-    kerr_blocks_cov(M, a, s.r, s.theta, g_tt, g_tphi, g_phiphi, g_rr, g_thth);
-
-    // Static observer tetrad (only valid when g_tt < 0)
-    float ut = rsqrtf(fmaxf(BH_EPS, -g_tt));
-    float er_r = rsqrtf(fmaxf(BH_EPS, g_rr));
-    float eth_th = rsqrtf(fmaxf(BH_EPS, g_thth));
-
-    // e_(phi) is orthogonal to the observer and points toward +phi for either sign of the spin
-    float ephi_phi = rsqrtf(g_phiphi - g_tphi * g_tphi / g_tt);
-    float ephi_t = -g_tphi / g_tt * ephi_phi;
-
-    // Local energy (normalized to 1)
-    const float E_loc = 1.0f;
-
-    // Contravariant 4-momentum in coordinate basis
-    float pt_contra = E_loc * (ut + n_phi * ephi_t);
-    float pr_contra = E_loc * (n_r * er_r);
-    float pth_contra = E_loc * (n_theta * eth_th);
-    float pph_contra = E_loc * (n_phi * ephi_phi);
-
-    // Lower indices: p_mu = g_{mu nu} p^nu
-    s.pt = g_tt * pt_contra + g_tphi * pph_contra;
-    s.pr = g_rr * pr_contra;
-    s.ptheta = g_thth * pth_contra;
-    s.pphi = g_tphi * pt_contra + g_phiphi * pph_contra;
-
-    return s;
-}
-
-/* ============================================================================
  * DOPPLER FACTOR (FP32)
  * ============================================================================
  */
@@ -763,9 +694,30 @@ __device__ inline bool integrateGeodesicKerrD(GeodesicStateD& st, double M, doub
 }
 
 /**
- * @brief Initialize ray from static observer camera (double precision).
+ * @brief Initialize a ray from a static observer camera in Kerr spacetime.
  *
- * @see init_ray_from_camera_general for parameter documentation.
+ * Constructs the geodesic state of a photon at a camera at (r_cam, theta_cam, phi_cam),
+ * travelling in the local direction (n_r, n_theta, n_phi).
+ *
+ * The static observer has 4-velocity u^mu proportional to the timelike Killing
+ * vector (1, 0, 0, 0). This observer is only valid outside the ergosphere
+ * where g_{tt} < 0.
+ *
+ * An orthonormal tetrad is constructed and the local direction components
+ * are transformed to covariant 4-momentum.
+ *
+ * @param M Black hole mass.
+ * @param a Spin parameter.
+ * @param r_cam Camera radial position.
+ * @param theta_cam Camera polar angle.
+ * @param phi_cam Camera azimuthal angle.
+ * @param n_r Local radial direction component (positive for a photon leaving the hole).
+ * @param n_theta Local polar direction component, toward +theta.
+ * @param n_phi Local azimuthal direction component, toward +phi.
+ * @return Initialized GeodesicStateD ready for integration.
+ *
+ * @warning Only valid outside the ergosphere. Use kerr_static_timelike() to check.
+ * @see init_ray_from_camera_zamo_d for ZAMO camera (valid inside ergosphere).
  */
 __device__ __host__ inline GeodesicStateD init_ray_from_camera_general_d(double M, double a,
                                                                         double r_cam,
@@ -851,7 +803,7 @@ __device__ inline double doppler_g_general_d(const GeodesicStateD& st, double M,
  * @return true if static observer is timelike (outside ergosphere).
  *
  * @note Use this to validate camera placement before calling
- *       init_ray_from_camera_general(). If false, use ZAMO camera instead.
+ *       init_ray_from_camera_general_d(). If false, use ZAMO camera instead.
  */
 __device__ __host__ inline bool kerr_static_timelike(double M, double a, double r, double th) {
     double g_tt, g_tphi, g_phiphi, g_rr, g_thth;

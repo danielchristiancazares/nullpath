@@ -78,7 +78,7 @@ Implements geodesic integration in Kerr spacetime (Boyer-Lindquist coordinates):
 - **Analytic derivatives**: `kerr_blocks_contra_derivs()` provides closed-form partial derivatives of inverse metric w.r.t. r and theta
 - **Hamiltonian**: `hamiltonian_kerr()` for constraint monitoring
 - **Derivatives and integrators**: Both FP32 and FP64 implementations
-- **Camera initialization**: `init_ray_from_camera_general()` (static observer) and `init_ray_from_camera_zamo()` (ZAMO frame)
+- **Camera initialization**: `init_ray_from_camera_general_d()` (static observer) and `init_ray_from_camera_zamo_d()` (ZAMO frame), both FP64
 - **Doppler factor**: `doppler_g_general()` computes redshift/blueshift for disk emission
 - **Adaptive stepping**: `rk4_adaptive_step_d()` with error control via step-doubling
 - **Closed form**: `kerr_photon_captured()` returns whether a photon falls into the hole without integrating
@@ -254,7 +254,7 @@ The Kerr module provides both single and double precision implementations:
 - FP32 (`GeodesicState`, `integrateGeodesicKerr`): Faster, sufficient for visualization
 - FP64 (`GeodesicStateD`, `integrateGeodesicKerrD`): Higher precision for validation and near-critical rays
 
-The renderer uses FP64 by default (`BH_FP64_GEODESIC=1`) for accuracy.
+The renderer uses FP64 by default (`BH_FP64_GEODESIC=1`) for accuracy. With `BH_FP64_GEODESIC=0` it follows rays in FP32 with fixed steps in every mode; the camera and the shadow stay in FP64.
 
 ### Analytic Metric Derivatives
 

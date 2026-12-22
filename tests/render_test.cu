@@ -93,21 +93,26 @@ static int check_without_spin(const char* theta, const char* mode) {
 }
 
 // Seen from the equator, the shadow of a spinning hole reaches as far as the two circular photon orbits
-static int check_with_spin(double a, const char* spin, const char* mode) {
-    const auto rgb = picture({"--spin", spin, "--mode", mode, "--no-disk"});
+static int check_with_spin(const char* spin, const char* rcam, const char* fov, const char* mode) {
+    const auto rgb = picture({"--spin", spin, "--rcam", rcam, "--fov", fov, "--mode", mode, "--no-disk"});
     int left = 0, right = 0;
     for (int x = 0; x < W; ++x) {
         const int i = 3 * (H / 2 * W + x);
         if (rgb[i] + rgb[i + 1] + rgb[i + 2] == 0) ++(x < W / 2 ? left : right);
     }
-    // On the left the light runs with the disk, toward +phi
-    auto edge = [&](double sign) {
-        const double r = 2.0 * (1.0 + std::cos(2.0 / 3.0 * std::acos(-sign * a)));
-        const double b = std::fabs((r * r * r - 3.0 * r * r + a * a * r + a * a) / (a * (r - 1.0)));
-        return b * std::sqrt(1.0 - 2.0 / R_CAM) / R_CAM / std::tan(FOV * BH_PI_D / 360.0) * H / 2.0;
+    // For a camera without angular momentum; from far away one at rest sees the same
+    const double a = std::atof(spin), r = 2.0 * std::atof(rcam);
+    const double D = r * r - 2.0 * r + a * a, A = (r * r + a * a) * (r * r + a * a) - a * a * D;
+    auto edge = [&](double sign) { // +1: the left side, where the light runs toward +phi
+        const double q = 2.0 * (1.0 + std::cos(2.0 / 3.0 * std::acos(-sign * a)));
+        if (r < q) return W / 2.0; // from inside the orbit, that whole side is dark
+        const double b = -(q * q * q - 3.0 * q * q + a * a * q + a * a) / (a * (q - 1.0));
+        const double s = r * r * std::sqrt(D) * b / (A - 2.0 * a * r * b); // sine of the angle from the center
+        return std::fabs(std::tan(std::asin(s))) / std::tan(std::atof(fov) * BH_PI_D / 360.0) * H / 2.0;
     };
     const bool ok = std::fabs(left - edge(1.0)) < 1.5 && std::fabs(right - edge(-1.0)) < 1.5;
-    std::printf("[picture] spin %s, %s: shadow %d px left and %d px right of the center, expected %.1f and %.1f\n", spin, mode, left, right, edge(1.0), edge(-1.0));
+    std::printf("[picture] spin %s, camera at %s Rs, %s: shadow %d px left and %d px right of the center, expected %.1f and %.1f\n",
+                spin, rcam, mode, left, right, edge(1.0), edge(-1.0));
     return !ok;
 }
 
@@ -116,8 +121,9 @@ int main() {
     for (const char* mode : {"balanced", "accurate"}) {
         wrong += check_without_spin("80", mode);
         wrong += check_without_spin("130", mode);
-        wrong += check_with_spin(0.9, "0.9", mode);
-        wrong += check_with_spin(-0.9, "-0.9", mode);
+        wrong += check_with_spin("0.9", "50", "14", mode);
+        wrong += check_with_spin("-0.9", "50", "14", mode);
+        wrong += check_with_spin("0.998", "0.9", "120", mode); // inside the ergosphere
     }
     std::remove(PICTURE);
     std::puts(wrong == 0 ? "[pass] Picture test." : "[fail] Picture test.");
