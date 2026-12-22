@@ -406,8 +406,8 @@ __device__ inline bool integrateGeodesicKerr(GeodesicState& st, float M, float a
 /**
  * @brief Initialize a ray from a static observer camera in Kerr spacetime.
  *
- * Constructs the initial geodesic state for a photon emitted from a camera
- * at position (r_cam, theta_cam, phi_cam) with local direction (n_r, n_theta, n_phi).
+ * Constructs the geodesic state of a photon at a camera at (r_cam, theta_cam, phi_cam),
+ * travelling in the local direction (n_r, n_theta, n_phi).
  *
  * The static observer has 4-velocity u^mu proportional to the timelike Killing
  * vector (1, 0, 0, 0). This observer is only valid outside the ergosphere
@@ -421,9 +421,9 @@ __device__ inline bool integrateGeodesicKerr(GeodesicState& st, float M, float a
  * @param r_cam Camera radial position.
  * @param theta_cam Camera polar angle.
  * @param phi_cam Camera azimuthal angle.
- * @param n_r Local radial direction component (typically -1 for ingoing).
- * @param n_theta Local polar direction component.
- * @param n_phi Local azimuthal direction component.
+ * @param n_r Local radial direction component (positive for a photon leaving the hole).
+ * @param n_theta Local polar direction component, toward +theta.
+ * @param n_phi Local azimuthal direction component, toward +phi.
  * @return Initialized GeodesicState ready for integration.
  *
  * @warning Only valid outside the ergosphere. Use kerr_static_timelike() to check.
@@ -445,21 +445,9 @@ __device__ __host__ inline GeodesicState init_ray_from_camera_general(float M, f
     float er_r = rsqrtf(fmaxf(BH_EPS, g_rr));
     float eth_th = rsqrtf(fmaxf(BH_EPS, g_thth));
 
-    float ephi_t, ephi_phi;
-    if (fabsf(g_tphi) > 1e-12f) {
-        float beta = -g_tt / g_tphi;
-        BhKleinSum<float> norm2_sum;
-        norm2_sum.add(g_tt);
-        norm2_sum.add(2.0f * g_tphi * beta);
-        norm2_sum.add(g_phiphi * beta * beta);
-        float norm2 = norm2_sum.result();
-        float inv = rsqrtf(fabsf(norm2) + 1e-12f);
-        ephi_t = inv;
-        ephi_phi = beta * inv;
-    } else {
-        ephi_t = 0.0f;
-        ephi_phi = rsqrtf(fmaxf(BH_EPS, g_phiphi));
-    }
+    // e_(phi) is orthogonal to the observer and points toward +phi for either sign of the spin
+    float ephi_phi = rsqrtf(g_phiphi - g_tphi * g_tphi / g_tt);
+    float ephi_t = -g_tphi / g_tt * ephi_phi;
 
     // Local energy (normalized to 1)
     const float E_loc = 1.0f;
@@ -795,22 +783,9 @@ __device__ __host__ inline GeodesicStateD init_ray_from_camera_general_d(double 
     double er_r = rsqrt(fmax(BH_EPS_D, g_rr));
     double eth_th = rsqrt(fmax(BH_EPS_D, g_thth));
 
-    // Match FP32 tetrad construction: special case when g_tphi is small (Schwarzschild limit)
-    double ephi_t, ephi_phi;
-    if (fabs(g_tphi) > BH_EPS_D) {
-        double beta = -g_tt / g_tphi;
-        BhKleinSum<double> norm2_sum;
-        norm2_sum.add(g_tt);
-        norm2_sum.add(2.0 * g_tphi * beta);
-        norm2_sum.add(g_phiphi * beta * beta);
-        double norm2 = norm2_sum.result();
-        double inv = rsqrt(fmax(BH_EPS_D, fabs(norm2)));
-        ephi_t = inv;
-        ephi_phi = beta * inv;
-    } else {
-        ephi_t = 0.0;
-        ephi_phi = rsqrt(fmax(BH_EPS_D, g_phiphi));
-    }
+    // e_(phi) is orthogonal to the observer and points toward +phi for either sign of the spin
+    double ephi_phi = rsqrt(g_phiphi - g_tphi * g_tphi / g_tt);
+    double ephi_t = -g_tphi / g_tt * ephi_phi;
 
     double E_loc = 1.0;
     double pt_contra = E_loc * (ut + n_phi * ephi_t);
@@ -1125,6 +1100,8 @@ __device__ inline double rk4_adaptive_step_d(GeodesicStateD& s, double M, double
  * and its value there is 4 r^2 Delta E^2 / x^2. So the photon is captured if K is below that
  * value, or if it is already inside that orbit. For a = 0 this is b^2 < 27 M^2. A photon with
  * too much L to reach the horizon at all has x^2 < M^2 - a^2, which makes that value negative.
+ *
+ * The same constants answer the reverse question, whether an outgoing photon came out of the hole.
  *
  * @param M Black hole mass.
  * @param a Spin parameter (|a| < M).

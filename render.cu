@@ -90,7 +90,7 @@ __device__ inline float3 shade_background(float u, float v) {
     return make_float3_clamped(c.x, c.y, c.z);
 }
 
-__device__ inline unsigned int wanghash(unsigned int a) {
+__device__ __host__ inline unsigned int wanghash(unsigned int a) {
     a = (a ^ 61u) ^ (a >> 16);
     a *= 9u;
     a = a ^ (a >> 4);
@@ -99,8 +99,14 @@ __device__ inline unsigned int wanghash(unsigned int a) {
     return a;
 }
 
-__device__ inline float rnd01(unsigned int seed) {
+__device__ __host__ inline float rnd01(unsigned int seed) {
     return (wanghash(seed) & 0x00ffffff) * (1.0f / 16777216.0f);
+}
+
+// Where a sample falls within its pixel, from -0.5 to 0.5 each way
+__device__ __host__ inline float2 jitter(int x, int y, unsigned sample_id) {
+    return make_float2(rnd01((unsigned)(x*73856093u ^ y*19349663u ^ sample_id*83492791u)) - 0.5f,
+                       rnd01((unsigned)(x*83492791u ^ y*2654435761u ^ sample_id*19349663u)) - 0.5f);
 }
 
 // Atomic max for float via CAS
@@ -171,23 +177,20 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
 
     float3 accum = make_float3(0,0,0);
     for (int s = 0; s < spp; ++s) {
-        unsigned sample_id = (unsigned)(sample_offset + s);
-        // Subpixel jitter
-        float jx = rnd01((unsigned)(x*73856093u ^ y*19349663u ^ sample_id*83492791u)) - 0.5f;
-        float jy = rnd01((unsigned)(x*83492791u ^ y*2654435761u ^ sample_id*19349663u)) - 0.5f;
-
-        float ndc_x = ((x + 0.5f + jx) / (float)width) * 2.0f - 1.0f;
-        float ndc_y = ((y + 0.5f + jy) / (float)height) * 2.0f - 1.0f;
+        const float2 j = jitter(x, y, (unsigned)(sample_offset + s));
+        float ndc_x = ((x + 0.5f + j.x) / (float)width) * 2.0f - 1.0f;
+        float ndc_y = ((y + 0.5f + j.y) / (float)height) * 2.0f - 1.0f;
         float cam_x = ndc_x * aspect * tan_half;
         float cam_y = -ndc_y * tan_half;
         float cam_z = -1.0f; // forward points toward -r (toward the BH)
         float norm = rsqrtf(cam_x*cam_x + cam_y*cam_y + cam_z*cam_z);
         cam_x *= norm; cam_y *= norm; cam_z *= norm;
 
-        // Camera basis
-        float n_r = cam_z;
+        // The picture is upright: right is +phi, up is north (-theta). The photon seen in this pixel arrives from the
+        // direction (cam_x, cam_y, cam_z), so it travels the opposite way, and it is followed back in time.
+        float n_r = -cam_z;
         float n_theta = cam_y;
-        float n_phi = cam_x;
+        float n_phi = -cam_x;
 
         #if BH_FP64_GEODESIC
         GeodesicStateD state;
@@ -213,14 +216,14 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
         const double rout = 20.0 * (double)Rs;
 
         bool finished = false;
-        double h_next = 1e30; // adaptive mode: the step suggested by the previous one
+        double h_next = -1e30; // adaptive mode: the step suggested by the previous one
         for (int step = 0; step < MAX_INTEGRATION_STEPS; ++step) {
-            // No crossing is left once a captured ray is inside the disk, or an escaping one is on its way out of it
-            finished = captured ? state.r < rin : (state.pr > 0.0 && state.r > rout);
+            // No crossing is left once a ray from the hole is inside the disk, or one from the sky has left it behind
+            finished = captured ? state.r < rin : (state.pr < 0.0 && state.r > rout);
             if (finished) break;
-            double h = step_length(state);
+            double h = -step_length(state);
             if (integrator_mode == 1) {
-                h = fmin(h, h_next);
+                h = fmax(h, h_next);
                 double fac = rk4_adaptive_step_d(state, (double)M, (double)a, h, BH_RK_REL_TOL, BH_RK_ABS_TOL);
                 h_next = fac > 0.0 ? h * fac : h;
                 if (fac == 0.0) continue; // rejected: the state has not moved, and h is now shorter
@@ -285,10 +288,10 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
         
         bool finished = false;
         for (int step = 0; step < MAX_INTEGRATION_STEPS; ++step) {
-            finished = captured ? state.r < rin : (state.pr > 0.0f && state.r > rout);
+            finished = captured ? state.r < rin : (state.pr < 0.0f && state.r > rout);
             if (finished) break;
             bool ok = false;
-            float h = step_length(state);
+            float h = -step_length(state);
             if (a == 0.0f) ok = integrateGeodesic(state, metric, h);
             else ok = integrateGeodesicKerr(state, M, a, h);
             if (!ok) break;

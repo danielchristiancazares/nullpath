@@ -105,7 +105,7 @@ Implements geodesic integration in Kerr spacetime (Boyer-Lindquist coordinates):
 1. Parse command-line arguments into RenderParams
 2. For each tile (rows processed in batches):
    For each pixel (x, y):
-   a. Compute ray direction in camera frame
+   a. Compute the direction the pixel looks in; the photon seen there travels the opposite way
    b. Transform to local tetrad (static or ZAMO)
    c. Initialize GeodesicState with covariant momenta, in units of M (the kernel is never told the mass)
    d. Decide from the constants of motion whether the ray falls into the hole: if so, the pixel is black
@@ -151,7 +151,7 @@ All lengths are measured in units of M (or equivalently Rs/2). Time has the same
 - **Angular momentum**: L = p_phi > 0 for prograde orbits
 - **Impact parameter**: b = L/E = p_phi / (-p_t)
 - **Ingoing rays**: p_r < 0 (decreasing radius)
-- **Affine parameter**: lambda increases along the ray (backward tracing uses negative effective steps)
+- **Affine parameter**: lambda increases along the photon's path; the renderer follows it back with negative steps
 
 ### Hamiltonian Formulation
 
@@ -210,6 +210,8 @@ An escaping ray that reaches the horizon, a pole or `MAX_INTEGRATION_STEPS` firs
 
 ## Camera Models
 
+Pictures are upright: right is +phi, the direction the disk (and a hole with a > 0) turns, and up is north, toward theta = 0. So the left side of the disk comes toward the camera and is the brighter one.
+
 ### Static Observer
 
 Valid outside the ergosphere (where g_{tt} < 0). The observer's 4-velocity is proportional to the timelike Killing vector:
@@ -222,7 +224,7 @@ An orthonormal tetrad is constructed with:
 - e_(t) along u (time direction)
 - e_(r) in the radial direction
 - e_(theta) in the polar direction
-- e_(phi) in the azimuthal direction
+- e_(phi) in the azimuthal direction, toward +phi
 
 Ray directions in the camera frame are converted to covariant 4-momenta using this tetrad.
 
@@ -288,6 +290,7 @@ The precomputation kernel uses logarithmic spacing for impact parameters, concen
 | `tools/schwarzschild_ref.py` | Independent Schwarzschild reference solver in ball arithmetic |
 | `tests/test_kerr_derivs.cu` | Kerr derivative verification |
 | `tests/test_kerr_capture.cu` | Kerr shadow test against published photon orbits (`make run-capture`) |
+| `tests/render_test.cu` | Rendered pictures against what an upright camera must see (`make run-picture`) |
 
 ## References
 

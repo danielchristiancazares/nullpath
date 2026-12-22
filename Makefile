@@ -25,6 +25,7 @@ TEST := $(BIN)/bh_sanity_test
 TEST_DERIVS := $(BIN)/bh_kerr_derivs
 TEST_EXACT := $(BIN)/schwarzschild_exact_test
 TEST_CAPTURE := $(BIN)/bh_kerr_capture
+TEST_PICTURE := $(BIN)/render_test
 RENDER := $(BIN)/render
 
 APP_EXE := $(APP)$(EXEEXT)
@@ -32,6 +33,7 @@ TEST_EXE := $(TEST)$(EXEEXT)
 TEST_DERIVS_EXE := $(TEST_DERIVS)$(EXEEXT)
 TEST_EXACT_EXE := $(TEST_EXACT)$(EXEEXT)
 TEST_CAPTURE_EXE := $(TEST_CAPTURE)$(EXEEXT)
+TEST_PICTURE_EXE := $(TEST_PICTURE)$(EXEEXT)
 RENDER_EXE := $(RENDER)$(EXEEXT)
 
 .PHONY: all app test run-test clean debug
@@ -104,6 +106,18 @@ ifeq ($(OS),Windows_NT)
 	@pwsh -NoProfile -Command "& '$(TEST_CAPTURE_EXE)'"
 else
 	./$(TEST_CAPTURE_EXE)
+endif
+
+# Rendered pictures against what an upright camera must see
+.PHONY: test-picture run-picture
+test-picture: $(BIN)
+	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude tests/render_test.cu -o $(TEST_PICTURE)
+
+run-picture: test-picture
+ifeq ($(OS),Windows_NT)
+	@pwsh -NoProfile -Command "& '$(TEST_PICTURE_EXE)'"
+else
+	./$(TEST_PICTURE_EXE)
 endif
 
 clean:
