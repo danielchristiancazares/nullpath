@@ -423,7 +423,7 @@ __device__ inline bool integrateGeodesicKerr(GeodesicState& st, float M, float a
  * @return Doppler factor g >= 0.
  *
  * @note Assumes equatorial emission (theta = pi/2).
- * @note Uses prograde Keplerian angular velocity Omega = 1/(a + r^{3/2}/M).
+ * @note Uses prograde Keplerian angular velocity Omega = 1/(a + r^{3/2}/sqrt(M)).
  */
 __device__ inline float doppler_g_general(const GeodesicState& st, float M, float a, float E_obs) {
     float r = st.r;
