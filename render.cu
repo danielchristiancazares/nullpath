@@ -372,8 +372,7 @@ static bool write_ppm(const char* path, int w, int h, const std::vector<unsigned
     if (!f) return false;
     fprintf(f, "P6\n%d %d\n255\n", w, h);
     size_t wrote = fwrite(rgb.data(), 1, rgb.size(), f);
-    fclose(f);
-    return wrote == rgb.size();
+    return fclose(f) == 0 && wrote == rgb.size(); // closing writes the last part, so it can fail too
 }
 
 static bool validate_out_pattern(const char* pat) {
