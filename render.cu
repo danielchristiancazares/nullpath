@@ -485,7 +485,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "No CUDA devices found.\n");
         return 1;
     }
-    cudaSetDevice(0);
+    BH_CUDA_CHECK(cudaSetDevice(0));
 
     auto deg2rad = [](float d){ return d * PI_F / 180.0f; };
     float theta_cam = deg2rad(params.theta_deg);
@@ -501,14 +501,14 @@ int main(int argc, char** argv) {
     cudaStream_t stream[2] = {nullptr, nullptr};
     float* d_inv[2] = {nullptr, nullptr};
     unsigned long long* d_unfinished = nullptr; // rays per frame that could not be followed to the end
-    cudaMalloc(&d_unfinished, sizeof(*d_unfinished));
+    BH_CUDA_CHECK(cudaMalloc(&d_unfinished, sizeof(*d_unfinished)));
     for (int i = 0; i < 2; ++i) {
-        cudaMalloc(&d_tile[i], tileN * sizeof(float3));
-        cudaHostAlloc((void**)&h_tile[i], tileN * sizeof(float3), cudaHostAllocDefault);
-        cudaStreamCreate(&stream[i]);
+        BH_CUDA_CHECK(cudaMalloc(&d_tile[i], tileN * sizeof(float3)));
+        BH_CUDA_CHECK(cudaHostAlloc((void**)&h_tile[i], tileN * sizeof(float3), cudaHostAllocDefault));
+        BH_CUDA_CHECK(cudaStreamCreate(&stream[i]));
         if (params.check_invariants) {
-            cudaMalloc(&d_inv[i], 3 * sizeof(float));
-            cudaMemsetAsync(d_inv[i], 0, 3 * sizeof(float), stream[i]);
+            BH_CUDA_CHECK(cudaMalloc(&d_inv[i], 3 * sizeof(float)));
+            BH_CUDA_CHECK(cudaMemsetAsync(d_inv[i], 0, 3 * sizeof(float), stream[i]));
         }
     }
 
@@ -539,7 +539,7 @@ int main(int argc, char** argv) {
         int spp_done = 0;
         float inv_max_host[3] = {0,0,0};
         unsigned long long unfinished = 0;
-        cudaMemcpy(d_unfinished, &unfinished, sizeof(unfinished), cudaMemcpyHostToDevice);
+        BH_CUDA_CHECK(cudaMemcpy(d_unfinished, &unfinished, sizeof(unfinished), cudaMemcpyHostToDevice));
         for (int p = 0; p < passes; ++p) {
             int pass_spp = std::min(batch, total_spp - spp_done);
             // Render all tiles for this pass and accumulate
@@ -547,7 +547,6 @@ int main(int argc, char** argv) {
             for (int t = 0; t < tiles + 1; ++t) {
                 int buf = t % 2;
                 int y0 = t * tile_h;
-                int this_h = (y0 + tile_h <= params.height) ? tile_h : (params.height - y0);
                 if (t < tiles) {
                     size_t thisN = (size_t)params.width * (size_t)tile_h;
                     dim3 block(blockSize);
@@ -561,20 +560,21 @@ int main(int argc, char** argv) {
                                                                  bg_mode_host, bg_sigma_rad_host, bg_peak_host,
                                                                  disk_on_host, disk_gain_host, disk_max_orders_host,
                                                                  d_inv[buf], d_unfinished, d_tile[buf]);
-                    cudaMemcpyAsync(h_tile[buf], d_tile[buf], thisN * sizeof(float3), cudaMemcpyDeviceToHost, stream[buf]);
+                    BH_CUDA_CHECK(cudaGetLastError());
+                    BH_CUDA_CHECK(cudaMemcpyAsync(h_tile[buf], d_tile[buf], thisN * sizeof(float3), cudaMemcpyDeviceToHost, stream[buf]));
                 }
                 if (t > 0) {
                     int prev = (t - 1) % 2;
                     int prev_y0 = (t - 1) * tile_h;
                     int prev_h = (prev_y0 + tile_h <= params.height) ? tile_h : (params.height - prev_y0);
-                    cudaStreamSynchronize(stream[prev]);
+                    BH_CUDA_CHECK(cudaStreamSynchronize(stream[prev]));
                     if (params.check_invariants) {
                         float inv3[3];
-                        cudaMemcpy(inv3, d_inv[prev], 3 * sizeof(float), cudaMemcpyDeviceToHost);
+                        BH_CUDA_CHECK(cudaMemcpy(inv3, d_inv[prev], 3 * sizeof(float), cudaMemcpyDeviceToHost));
                         inv_max_host[0] = std::max(inv_max_host[0], inv3[0]);
                         inv_max_host[1] = std::max(inv_max_host[1], inv3[1]);
                         inv_max_host[2] = std::max(inv_max_host[2], inv3[2]);
-                        cudaMemsetAsync(d_inv[prev], 0, 3 * sizeof(float), stream[prev]);
+                        BH_CUDA_CHECK(cudaMemsetAsync(d_inv[prev], 0, 3 * sizeof(float), stream[prev]));
                     }
                     // Accumulate this tile
                     for (int row = 0; row < prev_h; ++row) {
@@ -629,7 +629,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        cudaMemcpy(&unfinished, d_unfinished, sizeof(unfinished), cudaMemcpyDeviceToHost);
+        BH_CUDA_CHECK(cudaMemcpy(&unfinished, d_unfinished, sizeof(unfinished), cudaMemcpyDeviceToHost));
         if (unfinished > 0) {
             std::fprintf(stderr, "[warn] %s: %llu of %llu rays could not be followed to the end. They are magenta.\n",
                          path, unfinished, (unsigned long long)params.width * params.height * spp_done);

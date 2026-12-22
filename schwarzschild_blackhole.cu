@@ -165,11 +165,11 @@ int main() {
     printf("====================================================\n");
     
     // Initialize CUDA
-    cudaSetDevice(0);
+    BH_CUDA_CHECK(cudaSetDevice(0));
     
     // Print device info
     cudaDeviceProp prop;
-    cudaGetDeviceProperties(&prop, 0);
+    BH_CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
     printf("Using GPU: %s\n", prop.name);
     printf("CUDA Cores (approx): ~%d\n", prop.multiProcessorCount * 128);
     printf("Global Memory: %.1f GB\n", prop.totalGlobalMem / (1024.0*1024.0*1024.0));
@@ -181,10 +181,11 @@ int main() {
     // Precompute geodesics
     auto start = std::chrono::high_resolution_clock::now();
     GeodesicLookupTable* table = precomputeGeodesics(black_hole_mass, num_geodesics);
+    if (!table) return 1; // it has already said why
     auto end = std::chrono::high_resolution_clock::now();
     
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
-    printf("Precomputation took %ld ms\n", duration.count());
+    printf("Precomputation took %lld ms\n", (long long)duration.count());
     
     // Analysis results
     int captured = 0, escaped = 0;
