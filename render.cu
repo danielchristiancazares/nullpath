@@ -77,7 +77,7 @@ __device__ inline float3 shade_disk(float r, float Rs, float g) {
 }
 
 // The color of the sky toward the unit vector n (z is the spin axis)
-__device__ inline float3 shade_sky(const double n[3], float theta_cam, int bg_mode, float bg_sigma_rad, float bg_peak) {
+__device__ inline float3 sky_color(const double n[3], float theta_cam, int bg_mode, float bg_sigma_rad, float bg_peak) {
     if (bg_mode == 1) {
         // One round star, straight behind the hole for a camera at azimuth 0
         const double dx = n[0] + sin((double)theta_cam), dy = n[1], dz = n[2] + cos((double)theta_cam);
@@ -200,7 +200,8 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
         float n_theta = cam_y;
         float n_phi = -cam_x;
 
-        // The photon at the camera is FP64 in both builds; only the way back is FP32 in the fast one
+        // The photon at the camera is FP64 in both builds; only the way back is FP32 in the fast one. Its energy is 1 as
+        // the camera measures it, and that is what the energies at the disk and the sky are compared with below.
         GeodesicStateD camera;
         if (camera_mode == 1 || !kerr_static_timelike(M, a, r_cam, theta_cam)) {
             camera = init_ray_from_camera_zamo_d(M, a, r_cam, theta_cam, phi_cam, n_r, n_theta, n_phi);
@@ -250,7 +251,7 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
                         cross.theta = (double)BH_PI_D*0.5;
                         cross.pt = prev_state.pt + alpha * (state.pt - prev_state.pt);
                         cross.pphi = prev_state.pphi + alpha * (state.pphi - prev_state.pphi);
-                        float g_boost = (float)doppler_g_general_d(cross, (double)M, (double)a);
+                        float g_boost = (float)doppler_g_general_d(cross, (double)M, (double)a, 1.0);
                         float3 c = shade_disk((float)r_cross, Rs, g_boost);
                         disk_rgb.x += c.x * disk_gain;
                         disk_rgb.y += c.y * disk_gain;
@@ -306,7 +307,7 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
                         cross.r = r_cross; cross.theta = PI_F*0.5f;
                         cross.pt = prev_state.pt + alpha * (state.pt - prev_state.pt);
                         cross.pphi = prev_state.pphi + alpha * (state.pphi - prev_state.pphi);
-                        float g_boost = doppler_g_general(cross, M, a);
+                        float g_boost = doppler_g_general(cross, M, a, 1.0f);
                         float3 c = shade_disk((float)r_cross, Rs, g_boost);
                         disk_rgb.x += c.x * disk_gain;
                         disk_rgb.y += c.y * disk_gain;
@@ -362,7 +363,10 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
                 atomicMaxFloat(&inv_max3[1], Erel);
                 atomicMaxFloat(&inv_max3[2], Lrel);
             }
-            color = shade_sky(sky, theta_cam, bg_mode, bg_sigma_rad, bg_peak);
+            // The sky sent the photon out with energy -p_t. Deep in the hole's well it arrives bluer, and brighter by g^3.
+            const float g = (float)(-1.0 / camera.pt), boost = g * g * g;
+            color = sky_color(sky, theta_cam, bg_mode, bg_sigma_rad, bg_peak);
+            color = make_float3(boost * color.x, boost * color.y, boost * color.z);
         }
 
         accum.x += color.x; accum.y += color.y; accum.z += color.z;

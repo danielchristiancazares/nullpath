@@ -412,19 +412,20 @@ __device__ inline bool integrateGeodesicKerr(GeodesicState& st, float M, float a
  *   I_obs = g^4 * I_em  (for optically thin emission)
  *
  * This function computes g = E_obs / E_em where:
- * - E_obs = -p_t (photon energy at infinity)
+ * - E_obs is the photon energy the viewer measures
  * - E_em = -k_mu u^mu (photon energy in emitter frame)
  * - u^mu is the 4-velocity of matter on a prograde circular Keplerian orbit
  *
  * @param st Geodesic state at the emission point (must be at theta = pi/2).
  * @param M Black hole mass.
  * @param a Spin parameter.
+ * @param E_obs Photon energy the viewer measures: 1 for both cameras in this file, -p_t for a viewer at infinity.
  * @return Doppler factor g >= 0.
  *
  * @note Assumes equatorial emission (theta = pi/2).
  * @note Uses prograde Keplerian angular velocity Omega = 1/(a + r^{3/2}/M).
  */
-__device__ inline float doppler_g_general(const GeodesicState& st, float M, float a) {
+__device__ inline float doppler_g_general(const GeodesicState& st, float M, float a, float E_obs) {
     float r = st.r;
     float th = (float)BH_PI * 0.5f;  // Evaluate at disk plane
 
@@ -444,13 +445,12 @@ __device__ inline float doppler_g_general(const GeodesicState& st, float M, floa
     float u_t = rsqrtf(fmaxf(BH_EPS, denom));
     float u_phi = Omega * u_t;
 
-    // g = E_inf / E_em = -p_t / (-k_mu u^mu)
-    float E_inf = -st.pt;
+    // g = E_obs / E_em = E_obs / (-k_mu u^mu)
     BhKleinSum<float> k_u_sum;
     k_u_sum.add(st.pt * u_t);
     k_u_sum.add(st.pphi * u_phi);
     float k_u = -k_u_sum.result();
-    float g = E_inf / fmaxf(1e-9f, k_u);
+    float g = E_obs / fmaxf(1e-9f, k_u);
 
     return fmaxf(0.0f, g);
 }
@@ -759,7 +759,7 @@ __device__ __host__ inline GeodesicStateD init_ray_from_camera_general_d(double 
  *
  * @see doppler_g_general for parameter documentation.
  */
-__device__ inline double doppler_g_general_d(const GeodesicStateD& st, double M, double a) {
+__device__ inline double doppler_g_general_d(const GeodesicStateD& st, double M, double a, double E_obs) {
     double r = st.r;
     double th = BH_PI_D * 0.5;
 
@@ -780,12 +780,11 @@ __device__ inline double doppler_g_general_d(const GeodesicStateD& st, double M,
     double u_t = rsqrt(denom > 1e-24 ? denom : 1e-24);
     double u_phi = Omega * u_t;
 
-    double E_inf = -st.pt;
     BhKleinSum<double> k_u_sum;
     k_u_sum.add(st.pt * u_t);
     k_u_sum.add(st.pphi * u_phi);
     double k_u = -k_u_sum.result();
-    double g = E_inf / (k_u > 1e-18 ? k_u : 1e-18);
+    double g = E_obs / (k_u > 1e-18 ? k_u : 1e-18);
 
     return g > 0.0 ? g : 0.0;
 }

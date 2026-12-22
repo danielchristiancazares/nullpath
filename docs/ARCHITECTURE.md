@@ -80,7 +80,7 @@ Implements geodesic integration in Kerr spacetime (Boyer-Lindquist coordinates):
 - **Derivatives and integrators**: Both FP32 and FP64 implementations
 - **Camera initialization**: `init_ray_from_camera_general_d()` (static observer) and `init_ray_from_camera_zamo_d()` (ZAMO frame), both FP64
 - **Disk edge**: `kerr_isco()` returns the innermost stable circular orbit, where the disk ends: 6M without spin, 2.3M at spin 0.9, 8.7M at spin -0.9
-- **Doppler factor**: `doppler_g_general()` computes redshift/blueshift for disk emission
+- **Doppler factor**: `doppler_g_general()` computes redshift/blueshift for disk emission, relative to the energy the viewer measures
 - **Adaptive stepping**: `rk4_adaptive_step_d()` with error control via step-doubling
 - **Closed form**: `kerr_photon_captured()` returns whether a photon falls into the hole without integrating
 - **Sky**: `kerr_photon_origin()` returns the point of the sky a photon came from, at infinity itself
@@ -215,6 +215,10 @@ A ray stopped before that, at the horizon, at a pole or by `MAX_INTEGRATION_STEP
 A ray that met neither the disk nor the hole came from the sky. `kerr_photon_origin()` follows it from the camera with Carter's separated equations, written for w = 1/r and the unit vector from the hole to the photon. In these variables infinity is the ordinary point w = 0, so there is no outer radius to choose, and the spin axis is not special. A fixed Runge-Kutta-Nystrom step of 0.02 rad finds the point to 1e-8 rad. The error grows only right at the edge of the shadow, where the sky itself is stretched without limit.
 
 The `gradient` sky runs from north to south, with a bright band in the plane of the disk. The `point` sky is one star straight behind the hole for a camera at azimuth 0. It stays put when the camera moves (`--phi0`, `--turns`), so its Einstein ring opens and closes.
+
+### Brightness
+
+Light gets brighter with the cube of its energy: `I_seen = g^3 I_emitted`, with g the photon's energy at the camera divided by its energy where it came from. Both cameras give each photon the energy 1 in their own frame. So g is `1 / E_em` for the disk, with E_em the energy its moving gas measures, and `1 / (-p_t)` for the sky. A camera at 50 Rs sees everything 3% brighter than a viewer at infinity would, one at 3 Rs 1.8 times as bright.
 
 ## Camera Models
 
