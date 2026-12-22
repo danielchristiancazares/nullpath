@@ -17,7 +17,7 @@ struct RenderParams {
     int height = 720;
     float fov_y_deg = 50.0f;
     float theta_deg = 90.0f; // camera polar angle
-    float mass = 10.0f;     // solar masses in geometric units (M)
+    float mass = 10.0f;     // accepted, but the picture does not depend on it: the kernel works in units of M
     float r_cam = 50.0f;    // camera radius in units of Rs
     const char* out_path = "render.ppm";
     int samples = 1;        // samples per pixel
@@ -49,6 +49,10 @@ struct RenderParams {
 #define BH_FP64_GEODESIC 1
 #endif
 
+// Least angle, in radians, between the spin axis and any ray; the camera keeps twice that. Too small to see, but wide
+// enough for the integrators, which lose the metric at the axis itself (within 1e-3 in FP32).
+constexpr float OFF_AXIS = BH_FP64_GEODESIC ? 1e-4f : 2e-3f;
+
 __device__ __host__ inline float3 make_float3_clamped(float x, float y, float z) {
     return make_float3(fminf(fmaxf(x, 0.f), 1.f), fminf(fmaxf(y, 0.f), 1.f), fminf(fmaxf(z, 0.f), 1.f));
 }
@@ -63,8 +67,9 @@ __device__ inline float wrap_pi(float x) {
 // (Kerr metric, camera init, and Doppler are provided by headers)
 
 __device__ inline float3 shade_disk(float r, float Rs, float g) {
-    // Emissivity j(r) ~ r^{-2}; apply relativistic beaming: I_obs = g^3 I_em
-    float j = powf(fmaxf(r, 1.0f), -2.0f);
+    // Emissivity j(r) ~ r^{-2} with r in units of M; apply relativistic beaming: I_obs = g^3 I_em
+    // The 0.01 keeps the brightness the disk has always had at the default mass, 10.
+    float j = 0.01f * powf(fmaxf(r, 1.0f), -2.0f);
     float I = j * g * g * g;
     float3 base = make_float3(1.0f, 0.75f, 0.45f);
     // Return unclamped radiance; tone mapping and clamp later
@@ -114,13 +119,37 @@ __device__ inline void atomicMaxFloat(float* addr, float val) {
 
 // (Kerr derivatives/integrator provided by headers)
 
+// Turn a ray that is aimed at the spin axis aside, so that it passes OFF_AXIS from it. Units of M.
+template <typename State>
+__device__ inline void keep_off_axis(State& st, double a) {
+    const double s = sin((double)st.theta), pth = st.ptheta, L0 = st.pphi;
+    const double least = OFF_AXIS * sqrt(pth * pth + L0 * L0 / (s * s));
+    if (fabs(L0) >= least) return;
+    const double L = copysign(least, L0);
+    double gtt, gtphi, gphiphi, grr, gthth;
+    kerr_blocks_contra_d(1.0, a, st.r, st.theta, gtt, gtphi, gphiphi, grr, gthth);
+    // Whatever 2H gains from the larger p_phi, p_theta gives back, so the photon stays null
+    const double gain = 2.0 * gtphi * st.pt * (L - L0) + gphiphi * (L * L - L0 * L0);
+    st.pphi = L;
+    st.ptheta = copysign(sqrt(fmax(0.0, pth * pth - gain / gthth)), pth);
+}
+
+// Step along a ray in units of M: 1% of the radius, or near the spin axis 5% of the distance to it, because a ray
+// swings round the axis quickly. Both shrink in proportion, so even a far camera or a near miss costs only a few
+// hundred steps more.
+template <typename State>
+__device__ inline auto step_length(const State& st) {
+    const auto s = sin(st.theta), pth_s = st.ptheta * s;
+    return fmin(INTEGRATION_STEP_SIZE * st.r, 0.05f * st.r * st.r * s * s / sqrt(pth_s * pth_s + st.pphi * st.pphi));
+}
+
 // Kerr-aware render kernel
 __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp, int sample_offset,
-                             float mass, float spin_a_over_M, float r_cam_Rs, float theta_cam, float phi_cam,
+                             float spin_a_over_M, float r_cam_Rs, float theta_cam, float phi_cam,
                              float fov_y_deg, int check_inv, int integrator_mode, int camera_mode,
                              int bg_mode, float bg_sigma_rad, float bg_peak,
                              int disk_on, float disk_gain, int disk_max_orders,
-                             float* inv_max3, float3* out_tile) {
+                             float* inv_max3, unsigned long long* unfinished, float3* out_tile) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     int tileN = width * tile_h;
     if (idx >= tileN) return;
@@ -128,9 +157,11 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
     int y = y0 + (idx / width);
     if (y >= height) return;
 
-    SchwarzschildMetric metric(mass);
+    // Units of M: every length below is r/M and the spin is a/M. In geometric units the picture depends on nothing
+    // else, so the mass stays out and no step, tolerance or margin can be wrong for a heavy hole.
+    const float M = 1.0f;
+    SchwarzschildMetric metric(M);
     float Rs = metric.Rs; // still equals 2M
-    float M = mass;
     float a = spin_a_over_M * M;
     float r_cam = r_cam_Rs * Rs;
 
@@ -168,45 +199,34 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
             state = init_ray_from_camera_general_d((double)M, (double)a, (double)r_cam, (double)theta_cam, (double)phi_cam,
                                                    (double)n_r, (double)n_theta, (double)n_phi);
         }
+        // The constants of motion decide the shadow. Integration only has to find where the ray crosses the disk.
+        keep_off_axis(state, a);
+        const bool captured = kerr_photon_captured(M, a, state.r, state.theta, state.pt, state.ptheta, state.pphi);
         double pt0 = state.pt;
         double pphi0 = state.pphi;
         double min_r = state.r;
-        bool captured = false;
         int orders = 0;
         float3 disk_rgb = make_float3(0,0,0);
         double prev_theta = state.theta;
         GeodesicStateD prev_state = state;
         const double rin = 3.0 * (double)Rs;
         const double rout = 20.0 * (double)Rs;
-        
-        double r_far = (double)r_cam + 10.0 * (double)Rs; // travel well past camera radius
-        double h_adapt = 0.0;
+
+        bool finished = false;
+        double h_next = 1e30; // adaptive mode: the step suggested by the previous one
         for (int step = 0; step < MAX_INTEGRATION_STEPS; ++step) {
-            double scale = fmin(fmax(1.0, state.r / (0.5 * (double)Rs)), 100.0);
-            bool ok = false;
+            // No crossing is left once a captured ray is inside the disk, or an escaping one is on its way out of it
+            finished = captured ? state.r < rin : (state.pr > 0.0 && state.r > rout);
+            if (finished) break;
+            double h = step_length(state);
             if (integrator_mode == 1) {
-                double h_base = (double)INTEGRATION_STEP_SIZE * scale;
-                h_base = fmin(fmax(h_base, BH_RK_HMIN), BH_RK_HMAX);
-                double h = (h_adapt > 0.0) ? h_adapt : h_base;
-                h = fmin(fmax(h, BH_RK_HMIN), BH_RK_HMAX);
-                // Perform one accepted adaptive step (retry on rejection)
-                for (int attempt = 0; attempt < 8; ++attempt) {
-                    double h_try = h;
-                    double fac = rk4_adaptive_step_d(state, (double)M, (double)a, h_try, BH_RK_REL_TOL, BH_RK_ABS_TOL);
-                    if (fac > 0.0) {
-                        ok = true;
-                        h_adapt = fmin(fmax(h_try * fac, BH_RK_HMIN), BH_RK_HMAX);
-                        break;
-                    }
-                    h = fmax(h_try, BH_RK_HMIN);
-                    if (h <= BH_RK_HMIN * 1.01) {
-                        break;
-                    }
-                }
-            } else {
-                ok = integrateGeodesicKerrD(state, (double)M, (double)a, (double)INTEGRATION_STEP_SIZE * scale);
+                h = fmin(h, h_next);
+                double fac = rk4_adaptive_step_d(state, (double)M, (double)a, h, BH_RK_REL_TOL, BH_RK_ABS_TOL);
+                h_next = fac > 0.0 ? h * fac : h;
+                if (fac == 0.0) continue; // rejected: the state has not moved, and h is now shorter
+            } else if (!integrateGeodesicKerrD(state, (double)M, (double)a, h)) {
+                break;
             }
-            if (!ok) { captured = true; break; }
             min_r = fmin(min_r, state.r);
             double d_prev = prev_state.theta - (double)BH_PI_D*0.5;
             double d_curr = state.theta - (double)BH_PI_D*0.5;
@@ -231,13 +251,14 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
                         disk_rgb.z += c.z * disk_gain;
                         orders++;
                         if (check_inv && inv_max3) {
+                            // Drift of the integrated state; `cross` is interpolated and would add its own error
                             double gtt, gtphi, gphiphi, grr, gthth;
-                            kerr_blocks_contra_d((double)M, (double)a, cross.r, cross.theta, gtt, gtphi, gphiphi, grr, gthth);
-                            double Hc = 0.5*(gtt*cross.pt*cross.pt + 2.0*gtphi*cross.pt*cross.pphi + gphiphi*cross.pphi*cross.pphi
-                                             + grr*cross.pr*cross.pr + gthth*cross.ptheta*cross.ptheta);
+                            kerr_blocks_contra_d((double)M, (double)a, state.r, state.theta, gtt, gtphi, gphiphi, grr, gthth);
+                            double Hc = 0.5*(gtt*state.pt*state.pt + 2.0*gtphi*state.pt*state.pphi + gphiphi*state.pphi*state.pphi
+                                             + grr*state.pr*state.pr + gthth*state.ptheta*state.ptheta);
                             float Habs = (float)fabs(Hc);
-                            float Erel = (float)(fabs(cross.pt - pt0) / fmax(1e-12, fabs(pt0)));
-                            float Lrel = (float)(fabs(cross.pphi - pphi0) / fmax(1e-12, fabs(pphi0)));
+                            float Erel = (float)(fabs(state.pt - pt0) / fmax(1e-12, fabs(pt0)));
+                            float Lrel = (float)(fabs(state.pphi - pphi0) / fmax(1e-12, fabs(pphi0)));
                             atomicMaxFloat(&inv_max3[0], Habs);
                             atomicMaxFloat(&inv_max3[1], Erel);
                             atomicMaxFloat(&inv_max3[2], Lrel);
@@ -247,14 +268,14 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
             }
             prev_theta = state.theta;
             prev_state = state;
-            if (state.r > r_far && step > 10) { break; }
         }
         #else
         GeodesicState state = init_ray_from_camera_general(M, a, r_cam, theta_cam, phi_cam, n_r, n_theta, n_phi);
+        keep_off_axis(state, a);
+        const bool captured = kerr_photon_captured(M, a, state.r, state.theta, state.pt, state.ptheta, state.pphi);
         float pt0 = state.pt;
         float pphi0 = state.pphi;
         float min_r = state.r;
-        bool captured = false;
         int orders = 0;
         float3 disk_rgb = make_float3(0,0,0);
         float prev_theta = state.theta;
@@ -262,13 +283,15 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
         const float rin = 3.0f * Rs;
         const float rout = 20.0f * Rs;
         
-        float r_far = r_cam + 10.0f * Rs; // travel well past camera radius
+        bool finished = false;
         for (int step = 0; step < MAX_INTEGRATION_STEPS; ++step) {
+            finished = captured ? state.r < rin : (state.pr > 0.0f && state.r > rout);
+            if (finished) break;
             bool ok = false;
-            float scale = fminf(100.0f, fmaxf(1.0f, state.r / (0.5f * Rs)));
-            if (a == 0.0f) ok = integrateGeodesic(state, metric, INTEGRATION_STEP_SIZE * scale);
-            else ok = integrateGeodesicKerr(state, M, a, INTEGRATION_STEP_SIZE * scale);
-            if (!ok) { captured = true; break; }
+            float h = step_length(state);
+            if (a == 0.0f) ok = integrateGeodesic(state, metric, h);
+            else ok = integrateGeodesicKerr(state, M, a, h);
+            if (!ok) break;
             min_r = fminf(min_r, state.r);
             float d_prev = prev_state.theta - BH_PI*0.5f;
             float d_curr = state.theta - BH_PI*0.5f;
@@ -292,10 +315,10 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
                         disk_rgb.z += c.z * disk_gain;
                         orders++;
                         if (check_inv && inv_max3) {
-                            float Hc = (a == 0.0f) ? hamiltonian_schwarzschild(cross, Rs) : hamiltonian_kerr(cross, M, a);
+                            float Hc = (a == 0.0f) ? hamiltonian_schwarzschild(state, Rs) : hamiltonian_kerr(state, M, a);
                             float Habs = fabsf(Hc);
-                            float Erel = fabsf(cross.pt - pt0) / fmaxf(1e-9f, fabsf(pt0));
-                            float Lrel = fabsf(cross.pphi - pphi0) / fmaxf(1e-9f, fabsf(pphi0));
+                            float Erel = fabsf(state.pt - pt0) / fmaxf(1e-9f, fabsf(pt0));
+                            float Lrel = fabsf(state.pphi - pphi0) / fmaxf(1e-9f, fabsf(pphi0));
                             atomicMaxFloat(&inv_max3[0], Habs);
                             atomicMaxFloat(&inv_max3[1], Erel);
                             atomicMaxFloat(&inv_max3[2], Lrel);
@@ -305,22 +328,17 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
             }
             prev_theta = state.theta;
             prev_state = state;
-            if (state.r > r_far && step > 10) { break; }
         }
         #endif
 
         float3 color;
         if (captured) {
-            if (bg_mode == 1) {
-                float r_ph = 1.5f * Rs;
-                float width = fmaxf(0.02f * Rs, 0.005f * Rs + 0.02f * bg_sigma_rad * Rs);
-                float dr = ((float)min_r - r_ph);
-                float w = expf(-0.5f * (dr / width) * (dr / width));
-                float I = bg_peak * w + 0.0f; // captured baseline = 0
-                color = make_float3(I, I, I);
-            } else {
-                color = make_float3(0,0,0);
-            }
+            color = make_float3(0,0,0);
+        } else if (!finished) {
+            // Out of steps, or the integrator gave up, before every disk crossing was found. That is no result, so it
+            // gets a color no scene contains, and render_one() reports how many rays it happened to.
+            color = make_float3(1,0,1);
+            atomicAdd(unfinished, 1ull);
         } else if (orders > 0 && disk_on) {
             color = disk_rgb;
         } else {
@@ -482,6 +500,8 @@ int main(int argc, char** argv) {
 
     auto deg2rad = [](float d){ return d * PI_F / 180.0f; };
     float theta_cam = deg2rad(params.theta_deg);
+    // On the spin axis itself a camera has no "right"; just beside it the view is the same.
+    if (fabsf(sinf(theta_cam)) < 2 * OFF_AXIS) theta_cam = cosf(theta_cam) > 0.0f ? 2 * OFF_AXIS : PI_F - 2 * OFF_AXIS;
     float phi0 = deg2rad(params.phi0_deg);
 
     // Allocate reusable resources once
@@ -491,6 +511,8 @@ int main(int argc, char** argv) {
     float3* h_tile[2] = {nullptr, nullptr};
     cudaStream_t stream[2] = {nullptr, nullptr};
     float* d_inv[2] = {nullptr, nullptr};
+    unsigned long long* d_unfinished = nullptr; // rays per frame that could not be followed to the end
+    cudaMalloc(&d_unfinished, sizeof(*d_unfinished));
     for (int i = 0; i < 2; ++i) {
         cudaMalloc(&d_tile[i], tileN * sizeof(float3));
         cudaHostAlloc((void**)&h_tile[i], tileN * sizeof(float3), cudaHostAllocDefault);
@@ -527,6 +549,8 @@ int main(int argc, char** argv) {
         std::vector<float> accum((size_t)params.width * params.height * 3, 0.0f);
         int spp_done = 0;
         float inv_max_host[3] = {0,0,0};
+        unsigned long long unfinished = 0;
+        cudaMemcpy(d_unfinished, &unfinished, sizeof(unfinished), cudaMemcpyHostToDevice);
         for (int p = 0; p < passes; ++p) {
             int pass_spp = std::min(batch, total_spp - spp_done);
             // Render all tiles for this pass and accumulate
@@ -543,11 +567,11 @@ int main(int argc, char** argv) {
                     int integrator_mode = integrator_mode_host;
                     int camera_mode = camera_mode_host;
                     renderKernel<<<grid, block, 0, stream[buf]>>>(params.width, params.height, y0, tile_h, pass_spp, spp_done,
-                                                                 params.mass, params.spin, params.r_cam, theta_cam, phi_cam,
+                                                                 params.spin, params.r_cam, theta_cam, phi_cam,
                                                                  params.fov_y_deg, params.check_invariants, integrator_mode, camera_mode,
                                                                  bg_mode_host, bg_sigma_rad_host, bg_peak_host,
                                                                  disk_on_host, disk_gain_host, disk_max_orders_host,
-                                                                 d_inv[buf], d_tile[buf]);
+                                                                 d_inv[buf], d_unfinished, d_tile[buf]);
                     cudaMemcpyAsync(h_tile[buf], d_tile[buf], thisN * sizeof(float3), cudaMemcpyDeviceToHost, stream[buf]);
                 }
                 if (t > 0) {
@@ -616,6 +640,11 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        cudaMemcpy(&unfinished, d_unfinished, sizeof(unfinished), cudaMemcpyDeviceToHost);
+        if (unfinished > 0) {
+            std::fprintf(stderr, "[warn] %s: %llu of %llu rays could not be followed to the end. They are magenta.\n",
+                         path, unfinished, (unsigned long long)params.width * params.height * spp_done);
+        }
         return true;
     };
 
@@ -643,5 +672,6 @@ int main(int argc, char** argv) {
         cudaStreamDestroy(stream[i]);
         if (d_inv[i]) cudaFree(d_inv[i]);
     }
+    cudaFree(d_unfinished);
     return 0;
 }

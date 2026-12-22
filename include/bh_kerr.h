@@ -13,6 +13,7 @@
  * - Static observer and ZAMO (Zero Angular Momentum Observer) camera models
  * - Doppler g-factor for disk emission with relativistic beaming
  * - Ergosphere detection for camera placement validation
+ * - Closed-form photon capture test (kerr_photon_captured), with no integration at all
  *
  * The Kerr metric in Boyer-Lindquist coordinates (t, r, theta, phi) is:
  *
@@ -1102,6 +1103,52 @@ __device__ inline double rk4_adaptive_step_d(GeodesicStateD& s, double M, double
     double fac = fmax(0.1, BH_RK_SAFETY * pow(fmax(1e-12, e), -0.25));
     h *= fac;
     return 0.0;
+}
+
+/* ============================================================================
+ * PHOTON CAPTURE (closed form)
+ * ============================================================================
+ */
+
+/**
+ * @brief Whether an ingoing photon falls into the hole, decided without integrating.
+ *
+ * With E = -p_t, L = p_phi and Carter's constant
+ *
+ *   K = p_theta^2 + (a E sin(theta) - L / sin(theta))^2 ,
+ *
+ * a photon turns back where K reaches ((r^2 + a^2) E - a L)^2 / Delta. On the way in that ratio
+ * is smallest at the spherical photon orbit r = M + x, where x is the only positive root of
+ *
+ *   x^3 + (a^2 + a L/E - 3 M^2) x - 2 M (M^2 - a^2) = 0 ,
+ *
+ * and its value there is 4 r^2 Delta E^2 / x^2. So the photon is captured if K is below that
+ * value, or if it is already inside that orbit. For a = 0 this is b^2 < 27 M^2. A photon with
+ * too much L to reach the horizon at all has x^2 < M^2 - a^2, which makes that value negative.
+ *
+ * @param M Black hole mass.
+ * @param a Spin parameter (|a| < M).
+ * @param r Radius of the photon, outside the horizon.
+ * @param theta Polar angle of the photon.
+ * @param pt, ptheta, pphi Covariant momentum of the photon.
+ *
+ * @see Bardeen (1973), Timelike and null geodesics in the Kerr metric.
+ */
+__device__ __host__ inline bool kerr_photon_captured(double M, double a, double r, double theta,
+                                                     double pt, double ptheta, double pphi) {
+    const double E = -pt;
+    if (E <= 0.0) return true; // possible only inside the ergosphere, and such a photon cannot leave it
+    const double s = sin(theta);
+    const double k = a * E * s - (s != 0.0 ? pphi / s : 0.0);
+    const double K = ptheta * ptheta + k * k;
+
+    const double d2 = M * M - a * a;
+    const double p = a * a + a * pphi / E - 3.0 * M * M, q = 2.0 * M * d2;
+    double x = cbrt(q) + sqrt(fmax(0.0, -p)); // never below the root, so Newton's method descends to it
+    for (int i = 0; i < 10; ++i) x -= ((x * x + p) * x - q) / (3.0 * x * x + p);
+
+    const double r_orbit = M + x;
+    return r <= r_orbit || K * x * x < 4.0 * r_orbit * r_orbit * (x * x - d2) * E * E;
 }
 
 #pragma endregion

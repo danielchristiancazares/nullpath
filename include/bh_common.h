@@ -196,19 +196,17 @@ __host__ __device__ inline float bh_to_Rs_units(float x, float Rs) {
 /**
  * @brief Default maximum number of integration steps per geodesic.
  *
- * Limits computational cost for rays that neither escape nor get captured
- * within a reasonable integration time. Rays exceeding this are marked
- * as RayStatus::Inconclusive.
+ * Limits computational cost. Running out of steps says nothing about where a
+ * ray goes, so render.cu paints such a ray magenta and reports how many there are.
  */
 constexpr int BH_MAX_INTEGRATION_STEPS_DEFAULT = 10000;
 
 /**
  * @brief Default base step size for RK4 integration.
  *
- * This is the step size in affine parameter lambda when r ~ Rs. The actual
- * step is scaled by radius: h = h_base * min(max(1, r/(0.5*Rs)), 100).
- *
- * @note Units: affine parameter (dimensionless in geometric units).
+ * This is the step in affine parameter lambda as a fraction of the radius:
+ * h = h_base * r, for a photon of unit energy. render.cu shortens it near the
+ * spin axis.
  */
 constexpr float BH_INTEGRATION_STEP_DEFAULT = 0.01f;
 
@@ -234,23 +232,6 @@ constexpr double BH_RK_ABS_TOL = 1e-12;
  * factor to provide a margin of safety: h_new = safety * h_opt.
  */
 constexpr double BH_RK_SAFETY = 0.9;
-
-/**
- * @brief Minimum allowed step size for adaptive integration.
- *
- * Prevents the integrator from taking infinitesimally small steps near
- * singularities or turning points. If the required step is smaller,
- * accept the step anyway and continue.
- */
-constexpr double BH_RK_HMIN = 1e-6;
-
-/**
- * @brief Maximum allowed step size for adaptive integration.
- *
- * Prevents excessively large steps that could skip over important features
- * like disk crossings or photon sphere approaches.
- */
-constexpr double BH_RK_HMAX = 0.2;
 
 /* ============================================================================
  * BACKWARD COMPATIBILITY MACROS
