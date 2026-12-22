@@ -86,33 +86,37 @@ static Seen follow(int x, int y, double R, double theta, double fov, int orders)
     }
 }
 
-// Red brightness of the sky: one star straight behind the hole, or a gradient with a bright band along the equator
-static double sky_red(Vec n, double theta, bool star) {
+// Red brightness of the sky: one star straight behind the hole, or a gradient with a bright band along the equator. When the
+// camera moves to the azimuth phi0, the star stays behind.
+static double sky_red(Vec n, double theta, double phi0, bool star) {
     if (star) {
-        const double angle = std::acos(std::fmin(1.0, -(n.x * std::sin(theta) + n.z * std::cos(theta)))) * 180.0 / BH_PI_D;
+        const double x = n.x * std::cos(phi0) - n.y * std::sin(phi0);
+        const double angle = std::acos(std::fmin(1.0, -(x * std::sin(theta) + n.z * std::cos(theta)))) * 180.0 / BH_PI_D;
         return 6.0 * std::exp(-0.5 * angle * angle) + 0.02;
     }
     const double v = 0.5 - 0.5 * n.z;
     return 0.02 * (1.0 - v) + 0.08 * v + 0.4 * std::exp(-50.0 * (v - 0.5) * (v - 0.5));
 }
 
-static int check_without_spin(const char* rcam, const char* theta, const char* fov, const char* orders, const char* bg, const char* mode) {
-    std::vector<const char*> options = {"--rcam", rcam, "--theta", theta, "--fov", fov, "--disk-max-orders", orders, "--bg", bg, "--mode", mode};
+static int check_without_spin(const char* rcam, const char* theta, const char* phi0, const char* fov, const char* orders, const char* bg,
+                              const char* mode) {
+    std::vector<const char*> options = {"--rcam", rcam, "--theta", theta, "--phi0", phi0, "--fov", fov, "--disk-max-orders", orders,
+                                        "--bg", bg, "--mode", mode};
     if (std::atoi(orders) == 0) options.push_back("--no-disk");
     const auto rgb = picture(options);
-    const double angle = std::atof(theta) * BH_PI_D / 180.0;
+    const double angle = std::atof(theta) * BH_PI_D / 180.0, azimuth = std::atof(phi0) * BH_PI_D / 180.0;
     int checked = 0, wrong = 0;
     for (int y = 0; y < H; ++y) {
         for (int x = 0; x < W; ++x) {
             const Seen s = follow(x, y, 2.0 * std::atof(rcam), angle, std::atof(fov), std::atoi(orders));
             if (s.unsure) continue;
-            const double red = s.disk > 0.0 ? s.disk : s.captured ? 0.0 : s.sky_boost * sky_red(s.sky, angle, bg[0] == 'p');
+            const double red = s.disk > 0.0 ? s.disk : s.captured ? 0.0 : s.sky_boost * sky_red(s.sky, angle, azimuth, bg[0] == 'p');
             ++checked;
             wrong += std::abs(rgb[3 * (y * W + x)] - level(red)) > 1;
         }
     }
-    std::printf("[picture] no spin, camera at %s Rs, theta %s, fov %s, disk orders %s, sky %s, %s: %d of %d pixels checked, %d wrong\n",
-                rcam, theta, fov, orders, bg, mode, checked, W * H, wrong);
+    std::printf("[picture] no spin, camera at %s Rs, theta %s, phi %s, fov %s, disk orders %s, sky %s, %s: %d of %d pixels checked, %d wrong\n",
+                rcam, theta, phi0, fov, orders, bg, mode, checked, W * H, wrong);
     return wrong + (checked < 0.98 * W * H);
 }
 
@@ -258,10 +262,11 @@ static int check_refusals() {
 int main() {
     int wrong = check_refusals();
     for (const char* mode : {"balanced", "accurate"}) {
-        wrong += check_without_spin("50", "80", "14", "1", "gradient", mode);
-        wrong += check_without_spin("50", "130", "40", "3", "gradient", mode);
-        wrong += check_without_spin("50", "80", "40", "0", "point", mode);
-        wrong += check_without_spin("3", "70", "100", "1", "gradient", mode);
+        wrong += check_without_spin("50", "80", "0", "14", "1", "gradient", mode);
+        wrong += check_without_spin("50", "130", "0", "40", "3", "gradient", mode);
+        wrong += check_without_spin("50", "80", "0", "40", "0", "point", mode);
+        wrong += check_without_spin("50", "80", "3", "40", "0", "point", mode);
+        wrong += check_without_spin("3", "70", "0", "100", "1", "gradient", mode);
         wrong += check_shadow("0.9", "50", "14", mode);
         wrong += check_shadow("-0.9", "50", "14", mode);
         wrong += check_shadow("0.998", "0.9", "120", mode); // inside the ergosphere
