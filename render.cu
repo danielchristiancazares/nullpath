@@ -488,6 +488,10 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "Invalid FOV; expected (0, 179) degrees.\n");
         return 1;
     }
+    if (params.bg_sigma_deg <= 0.0f) {
+        std::fprintf(stderr, "Invalid star width; expected more than 0 degrees.\n");
+        return 1;
+    }
 
     auto tolower_str = [](std::string s){ for (auto& c: s) c = (char)tolower(c); return s; };
     const std::string mode = tolower_str(params.mode), tonemap_s = tolower_str(params.tonemap), bg_s = tolower_str(params.bg);

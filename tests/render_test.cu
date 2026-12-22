@@ -240,7 +240,7 @@ static int check_refusals() {
     const struct { std::vector<const char*> options; bool possible; } cases[] = {
         {{"--rcam", "0.6"}, false}, {{"--rcam", "0.6", "--spin", "0.998"}, true}, {{"--theta", "200"}, false}, {{"--theta", "180"}, true},
         {{"--spin=0.9"}, false}, {{"--spn", "0.9"}, false}, {{"--spin", "0,9"}, false}, {{"--samples", "2.5"}, false}, {{"--spin"}, false},
-        {{"--mode", "acurate"}, false}, {{"--bg", "stars"}, false}, {{"--tonemap", "filmic"}, false},
+        {{"--mode", "acurate"}, false}, {{"--bg", "stars"}, false}, {{"--tonemap", "filmic"}, false}, {{"--bg-sigma", "0"}, false},
         {{"--mode", "Fast", "--bg", "point", "--tonemap", "reinhard", "--no-disk", "--check-invariants"}, true}};
     int wrong = 0;
     for (const auto& c : cases) {
