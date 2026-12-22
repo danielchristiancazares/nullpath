@@ -3,7 +3,8 @@
 // Without spin a photon stays in one plane, so every pixel is followed back here with the textbook orbit equation
 // u'' = -u + 3 u^2 (u = M/r, derivative with respect to the angle around the hole). With spin, seen from the equator, the
 // left and right edges of the shadow are Bardeen's closed forms, and the left and right images of a star behind the hole
-// are where Carter's equations put them. Nothing below uses bh_kerr.h.
+// are where Carter's equations put them. So is the inner edge of the disk, seen from above the pole. Nothing below uses
+// bh_kerr.h.
 
 #define main render_main
 #include "../render.cu"
@@ -190,6 +191,48 @@ static int check_ring(const char* spin, const char* rcam, const char* fov, const
     return !ok;
 }
 
+// Gas drifts inward by losing energy, so the disk ends at the circular orbit that has the least. Seen from above the pole,
+// that edge is a circle.
+static int check_disk(const char* spin, const char* mode) {
+    const auto rgb = picture({"--spin", spin, "--theta", "0", "--fov", "14", "--bg", "point", "--bg-bright", "0", "--mode", mode});
+    int seen[2] = {};
+    for (int side = 0; side < 2; ++side) {
+        for (int i = 60; i > 0 && seen[side] == 0; --i) { // inward from 11 M; the disk is orange, everything else is gray
+            const int at = 3 * (H / 2 * W + (side == 0 ? W / 2 - 1 - i : W / 2 + i));
+            if (rgb[at] == rgb[at + 2]) seen[side] = i + 1;
+        }
+    }
+    const double a = std::atof(spin);
+    auto energy = [&](double r) {
+        const double w = a * std::pow(r, -1.5);
+        return (1.0 - 2.0 / r + w) / std::sqrt(1.0 - 3.0 / r + 2.0 * w);
+    };
+    double edge;
+    circular(a, 1.0, edge);
+    for (edge += 1e-3; energy(edge + 1e-4) < energy(edge);) edge += 1e-4;
+
+    // The radius at which a photon without angular momentum, arriving at the pole, left the plane of the disk
+    auto start = [&](double k) {
+        double w = 1.0 / R_CAM, theta = 0.0, dtheta = std::sqrt(k), h = 1e-3 / dtheta;
+        double dw = std::sqrt((1.0 + a * a * w * w) * (1.0 + a * a * w * w) - k * w * w * (1.0 - 2.0 * w + a * a * w * w));
+        while (theta < BH_PI_D / 2.0 && w > 0.0 && w < 1.0) {
+            dw += h * w * (2.0 * a * a * (1.0 + a * a * w * w) - k * (1.0 - 3.0 * w + 2.0 * a * a * w * w));
+            dtheta -= h * a * a * std::sin(theta) * std::cos(theta);
+            w += h * dw;
+            theta += h * dtheta;
+        }
+        return w > 0.0 ? 1.0 / w : 1e9;
+    };
+    double low = 0.01, high = 400.0;
+    while (high - low > 1e-6) (start(0.5 * (low + high)) < edge ? low : high) = 0.5 * (low + high);
+    const double sine = std::sqrt(low * (R_CAM * R_CAM - 2.0 * R_CAM + a * a)) / (R_CAM * R_CAM + a * a);
+    const double expected = std::tan(std::asin(sine)) / std::tan(7.0 * BH_PI_D / 180.0) * H / 2.0;
+    const bool ok = std::fabs(seen[0] - expected) < 1.5 && std::fabs(seen[1] - expected) < 1.5;
+    std::printf("[picture] spin %s, from above, %s: disk ends %d px left and %d px right of the center, expected %.1f (r = %.2f M)\n",
+                spin, mode, seen[0], seen[1], expected, edge);
+    return !ok;
+}
+
 int main() {
     int wrong = 0;
     for (const char* mode : {"balanced", "accurate"}) {
@@ -201,6 +244,9 @@ int main() {
         wrong += check_shadow("0.998", "0.9", "120", mode); // inside the ergosphere
         wrong += check_ring("0.9", "10", "80", mode);
         wrong += check_ring("-0.9", "10", "80", mode);
+        wrong += check_disk("0.9", mode);
+        wrong += check_disk("-0.9", mode);
+        wrong += check_disk("0.5", mode);
     }
     std::remove(PICTURE);
     std::puts(wrong == 0 ? "[pass] Picture test." : "[fail] Picture test.");

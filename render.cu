@@ -211,6 +211,7 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
         keep_off_axis(camera, a);
         const bool captured = kerr_photon_captured(M, a, camera.r, camera.theta, camera.pt, camera.ptheta, camera.pphi);
         const int wanted = disk_on ? disk_max_orders : 0; // how many crossings of the disk count
+        const double r_in = kerr_isco(M, a), r_out = 40.0 * M;
 
         #if BH_FP64_GEODESIC
         GeodesicStateD state = camera;
@@ -219,14 +220,13 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
         int orders = 0;
         float3 disk_rgb = make_float3(0,0,0);
         GeodesicStateD prev_state = state;
-        const double rin = 3.0 * (double)Rs;
-        const double rout = 20.0 * (double)Rs;
+        const double rin = r_in, rout = r_out;
 
         bool finished = false;
         double h_next = -1e30; // adaptive mode: the step suggested by the previous one
         for (int step = 0; step < MAX_INTEGRATION_STEPS; ++step) {
-            // No crossing is left once a ray from the hole is inside the disk, or one from the sky has left it behind
-            finished = orders == wanted || (captured ? state.r < rin : (state.pr < 0.0 && state.r > rout));
+            // No crossing is left once a ray from the hole falls inside the disk, or one from the sky has left it behind
+            finished = orders == wanted || (captured ? state.pr > 0.0 && state.r < rin : state.pr < 0.0 && state.r > rout);
             if (finished) break;
             double h = -step_length(state);
             if (integrator_mode == 1) {
@@ -284,12 +284,11 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
         int orders = 0;
         float3 disk_rgb = make_float3(0,0,0);
         GeodesicState prev_state = state;
-        const float rin = 3.0f * Rs;
-        const float rout = 20.0f * Rs;
+        const float rin = (float)r_in, rout = (float)r_out;
         
         bool finished = false;
         for (int step = 0; step < MAX_INTEGRATION_STEPS; ++step) {
-            finished = orders == wanted || (captured ? state.r < rin : (state.pr < 0.0f && state.r > rout));
+            finished = orders == wanted || (captured ? state.pr > 0.0f && state.r < rin : state.pr < 0.0f && state.r > rout);
             if (finished) break;
             bool ok = false;
             float h = -step_length(state);

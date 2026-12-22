@@ -79,6 +79,7 @@ Implements geodesic integration in Kerr spacetime (Boyer-Lindquist coordinates):
 - **Hamiltonian**: `hamiltonian_kerr()` for constraint monitoring
 - **Derivatives and integrators**: Both FP32 and FP64 implementations
 - **Camera initialization**: `init_ray_from_camera_general_d()` (static observer) and `init_ray_from_camera_zamo_d()` (ZAMO frame), both FP64
+- **Disk edge**: `kerr_isco()` returns the innermost stable circular orbit, where the disk ends: 6M without spin, 2.3M at spin 0.9, 8.7M at spin -0.9
 - **Doppler factor**: `doppler_g_general()` computes redshift/blueshift for disk emission
 - **Adaptive stepping**: `rk4_adaptive_step_d()` with error control via step-doubling
 - **Closed form**: `kerr_photon_captured()` returns whether a photon falls into the hole without integrating
@@ -204,7 +205,7 @@ Tolerances are controlled by `BH_RK_REL_TOL` (1e-10) and `BH_RK_ABS_TOL` (1e-12)
 
 Integration does not decide the shadow: `kerr_photon_captured()` has already done that, exactly. It only looks for disk crossings, and stops when none is left:
 - No disk, or already as many crossings as `--disk-max-orders` allows
-- Captured ray: inside the inner edge of the disk
+- Captured ray: falling, inside the inner edge of the disk
 - Escaping ray: moving outward beyond the outer edge of the disk
 
 A ray stopped before that, at the horizon, at a pole or by `MAX_INTEGRATION_STEPS`, is a numerical failure, not a physical outcome. `render.cu` paints it magenta and reports how many there were.

@@ -11,7 +11,7 @@
  * - Both FP32 and FP64 geodesic integration paths
  * - Fixed-step and adaptive RK4 integrators
  * - Static observer and ZAMO (Zero Angular Momentum Observer) camera models
- * - Doppler g-factor for disk emission with relativistic beaming
+ * - Doppler g-factor for disk emission with relativistic beaming, and the inner edge of the disk
  * - Ergosphere detection for camera placement validation
  * - Closed-form photon capture test (kerr_photon_captured), with no integration at all
  * - The point of the sky a photon came from (kerr_photon_origin), with no cut-off radius
@@ -788,6 +788,25 @@ __device__ inline double doppler_g_general_d(const GeodesicStateD& st, double M,
     double g = E_inf / (k_u > 1e-18 ? k_u : 1e-18);
 
     return g > 0.0 ? g : 0.0;
+}
+
+/**
+ * @brief Radius of the innermost stable circular orbit, where a disk of gas ends.
+ *
+ * Gas closer in than this falls into the hole. The disk circles toward +phi, so for a > 0 the hole
+ * turns with it and lets it come closer: r = 9 M at a = -M, 6 M without spin and M at a = M.
+ *
+ * @param M Black hole mass.
+ * @param a Spin parameter (|a| < M).
+ *
+ * @see Bardeen, Press, Teukolsky (1972), Rotating black holes, eq. (2.21).
+ */
+__device__ __host__ inline double kerr_isco(double M, double a) {
+    const double x = a / M;
+    const double z1 = 1.0 + cbrt(1.0 - x * x) * (cbrt(1.0 + x) + cbrt(1.0 - x));
+    const double z2 = sqrt(3.0 * x * x + z1 * z1);
+    // Without spin z1 is 3, and rounding may put it just above
+    return M * (3.0 + z2 - copysign(sqrt(fmax(0.0, 3.0 - z1) * (3.0 + z1 + 2.0 * z2)), x));
 }
 
 /**

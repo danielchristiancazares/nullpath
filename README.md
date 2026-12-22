@@ -64,5 +64,6 @@ Notes
 - `--bg-bright x` peak brightness scale of the point source (before tone mapping). Typical 3–10.
 
 ### Disk Controls
+- The disk turns toward +phi and reaches from the last stable orbit to 40 M. That orbit follows the spin: 6 M without spin, 2.3 M at `--spin 0.9`, 8.7 M at `--spin -0.9` (a hole turning against the disk).
 - `--disk-max-orders N` accumulate up to N equatorial crossings (N=1 shows only the direct image; N=2/3 reveals higher‑order arcs).
 - `--disk-gain x` scales disk brightness; `--no-disk` disables disk shading entirely.
