@@ -1,8 +1,6 @@
 /**
- * Production Black Hole Ray Tracer Integration
- * 
- * Demonstrates integration of the GEOKERR CUDA solver with a practical
- * ray tracing application for black hole visualization.
+ * Outline of a black hole ray tracer. It does not call a solver yet: every ray moves inward by the same steps, so all of
+ * them fall into the hole and the picture is black.
  */
 
 #include <cuda_runtime.h>
@@ -342,7 +340,7 @@ void analyze_rendering(const std::vector<Pixel>& image) {
 }
 
 int main() {
-    std::cout << "GEOKERR CUDA BLACK HOLE RAY TRACER" << std::endl;
+    std::cout << "GEOKERR CUDA BLACK HOLE RAY TRACER (outline only: no solver, all rays fall in)" << std::endl;
     std::cout << "===================================" << std::endl;
     
     // Set up rendering parameters
@@ -374,9 +372,6 @@ int main() {
     
     // Save output
     save_image_ppm("blackhole_render.ppm", params, image);
-    
-    std::cout << "\\n✅ PRODUCTION RAY TRACER DEMONSTRATION COMPLETE" << std::endl;
-    std::cout << "Framework ready for integration with full GEOKERR solver" << std::endl;
     
     return 0;
 }

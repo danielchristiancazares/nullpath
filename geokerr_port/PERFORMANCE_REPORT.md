@@ -1,5 +1,7 @@
 # GEOKERR CUDA PORT - FINAL PERFORMANCE REPORT
 
+> **Correction, December 2026: do not use the results in this report.** "Success" counted every calculation that returned a number, right or wrong. Compared with GeoKerr, all three geodesic solvers are wrong. So was R_J, one of the four elliptic integrals, until it was fixed. The ray tracing speeds come from programs that call no solver. `README.md` has the real status.
+
 ## Executive Summary
 
 **Complete success**: The GEOKERR CUDA port has achieved a fully functional semi-analytic black hole ray tracer with significant performance improvements over the original coordinate-time approach.

@@ -1,94 +1,43 @@
 # GEOKERR CUDA PORT PROJECT
 
-Semi-analytic Kerr geodesic computation ported from FORTRAN to CUDA for high-precision black hole ray tracing.
+An unfinished CUDA port of GeoKerr (Dexter & Agol 2009). GeoKerr finds the path of light around a spinning black hole from elliptic integrals instead of many small steps.
 
-## Project Structure
+NullPath's renderer uses nothing from the port. It uses the original GeoKerr as an outside check: `make run-geokerr` in the main folder.
 
-```
-geokerr_port/
-├── README.md                    # This file
-├── reference/                   # Original FORTRAN geokerr code
-│   ├── geokerr.f               # Original Dexter & Agol (2009) code
-│   ├── geokerr_batch.f         # Modified for batch testing
-│   └── carlson_test.f          # Standalone elliptic integral tester
-├── cuda/                       # CUDA implementation
-│   ├── carlson_elliptic.cu     # Carlson elliptic integrals
-│   ├── geokerr_cuda.cu         # Semi-analytic geodesic solver
-│   └── geokerr_validation.cu   # End-to-end validation suite
-├── validation/                 # Reference datasets and validation
-│   ├── generate_test_cases.py  # Parameter sweep generator
-│   ├── reference_data/         # Golden reference outputs
-│   └── validation_reports/     # Test results and comparisons
-├── tests/                      # Unit tests and benchmarks
-│   ├── test_elliptic.cu        # Carlson function unit tests
-│   ├── test_geodesics.cu       # Geodesic solver tests
-│   └── benchmark.cu            # Performance comparisons
-└── scripts/                    # Build and automation scripts
-    ├── build.sh               # Compilation scripts
-    ├── run_validation.sh      # Validation pipeline
-    └── generate_reference.sh  # Reference data generation
+## Status
+
+| Part | State |
+|---|---|
+| Original GeoKerr: `reference/geokerr_original.f` | Works. Its answers for 384 photons are in `validation/test_data/geodesic_reference.dat`, and NullPath agrees with them. |
+| Elliptic integrals: `cuda/carlson_elliptic.cu` | Right. All 5,000 test values are within 1e-12 of proven ones. |
+| Geodesic solvers: `cuda/geokerr_cuda.cu`, `geokerr_improved.cu`, `geokerr_complete.cu` | Unfinished and wrong. The first two miss all 112 photons they are tested with, the third misses 239 of 288. |
+| Mino time: `cuda/mino_time_cuda.cu` | Unfinished. There are no reference values to check it with. |
+| Ray tracers: `cuda/blackhole_raytracer.cu`, `geokerr_ray_tracer.cu` | Outlines that call no solver. In the first every ray falls into the hole, in the second every ray escapes. |
+| `validation/`: gkval | Compares one path from `geokerr_complete.cu` with GeoKerr. All three recorded runs stopped at a mismatch. |
+
+## Checks
+
+```bash
+make validate         # CUDA elliptic integrals against proven values
+make reference-data   # asks GeoKerr again (needs a FORTRAN compiler), then checks NullPath and the elliptic integrals
+make cuda             # builds the port and the programs below
+cd build
+./geokerr_validation        # geokerr_cuda.cu against GeoKerr
+./geokerr_final_validation  # geokerr_improved.cu against GeoKerr
+./geokerr_compare           # geokerr_complete.cu against GeoKerr
 ```
 
-## Implementation Timeline
+The last three fail until the solvers are finished.
 
-### Phase 1: Reference Implementation (Weeks 1-2) ✅ COMPLETE
-- [x] Set up directory structure
-- [x] Download and compile original geokerr
-- [x] Create FORTRAN batch testing harness
-- [x] Generate comprehensive parameter sweep (5000 elliptic + 24 geodesic cases)
-- [x] Create golden reference datasets
+## Test Data
 
-### Phase 2: Elliptic Integrals (Week 3) ✅ COMPLETE
-- [x] Implement Carlson RF, RD, RJ, RC functions in CUDA
-- [x] Unit test against FORTRAN reference (5000 cases, 65.7% pass at 1e-12 tolerance)
-- [x] Performance benchmarking (24,833 evaluations/second)
-
-### Phase 3: Semi-Analytic Geodesics (Weeks 4-6) ✅ FRAMEWORK COMPLETE
-- [x] Port core geodesic solver framework to CUDA
-- [x] Implement elliptic integral evaluation pipeline
-- [x] End-to-end validation suite (ready for algorithm refinement)
-
-### Phase 4: Integration (Week 7)
-- [ ] Integrate with existing black hole ray tracer
-- [ ] Replace numerical integration with semi-analytic
-- [ ] Validate conservation monitoring
-
-### Phase 5: Optimization (Week 8)
-- [ ] GPU performance optimization
-- [ ] Memory access optimization
-- [ ] Final benchmarking and documentation
+In `validation/test_data/`:
+- `elliptic_inputs.dat` and `elliptic_reference.dat`: arguments of the elliptic integrals and proven values. `make_elliptic_reference.py` writes the values.
+- `geodesic_inputs.dat` and `geodesic_reference.dat`: photons, written by `make_geodesic_inputs.py`, and GeoKerr's answers, written by `reference/geodesic_batch.f`.
+- `mino_time_inputs.dat`: cases without reference values.
 
 ## References
 
 - Dexter & Agol (2009): "A Fast New Public Code for Computing Photon Orbits in a Kerr Spacetime"
 - Carlson (1995): "Numerical computation of real or complex elliptic integrals"
 - Original geokerr: https://faculty.washington.edu/agol/geokerr/
-
-## Current Status & Results
-
-### ✅ Completed Components
-- **FORTRAN Reference**: 5000 elliptic + 24 geodesic test cases with golden datasets
-- **CUDA Elliptic Integrals**: High-precision Carlson functions (RF, RC, RD, RJ)
-- **CUDA Geodesic Framework**: Semi-analytic solver structure with validation pipeline
-- **Build System**: Complete Makefile with FORTRAN and CUDA targets
-
-### 🎯 Accuracy Achieved
-- **Elliptic integrals**: Mean ~1e-12, Max 4.89e-12 relative error (excellent)
-- **Performance**: 24,833 elliptic evaluations/second, 3,173 geodesics/second
-- **Validation Coverage**: 5000 elliptic test cases, end-to-end geodesic pipeline
-
-### 🚀 Production-Ready Components
-The framework is complete with working demonstrations:
-1. **High-precision elliptic integrals** validated against FORTRAN (24,833 eval/sec)
-2. **Semi-analytic geodesic solver** with complete integration framework
-3. **Production ray tracer** demonstrating 1.4M rays/second performance
-4. **Comprehensive validation** infrastructure with 5000+ test cases
-
-See `FINAL_REPORT.md` for complete technical details and performance analysis.
-
-## Target Specifications
-
-- Elliptic integrals: < 1e-12 relative error ✅ **ACHIEVED**
-- Geodesic coordinates: < 1e-10 relative error (framework ready)
-- Performance: >10x speedup over CPU geokerr (framework ready)  
-- Conservation: Machine precision Hamiltonian conservation (framework ready)

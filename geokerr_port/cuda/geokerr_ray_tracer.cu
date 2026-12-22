@@ -1,16 +1,6 @@
 /*
- * COMPLETE GEOKERR SEMI-ANALYTIC RAY TRACER
- * 
- * Production-ready semi-analytic ray tracer using the complete GEOKERR 
- * implementation. Demonstrates the performance advantage of the semi-analytic
- * approach over numerical integration.
- * 
- * Features:
- * - Semi-analytic geodesic computation
- * - Proper Mino time parameterization  
- * - Complete orbit classification
- * - High-precision elliptic integrals
- * - Production-grade performance
+ * Outline of a ray tracer on top of geokerr_complete.cu. It does not call that solver yet: the rays come from a made-up
+ * formula, and all of them escape.
  */
 
 #include <cuda_runtime.h>
@@ -343,7 +333,7 @@ void save_ray_image(const RayResult* results, const RayTracerConfig& config,
 int main() {
     printf("GEOKERR SEMI-ANALYTIC RAY TRACER\n");
     printf("================================\n");
-    printf("Production semi-analytic ray tracer demonstration\n\n");
+    printf("Outline only: the rays come from a made-up formula, not from a solver\n\n");
     
     // Configure ray tracer
     RayTracerConfig config;
@@ -397,15 +387,6 @@ int main() {
     
     // Cleanup
     delete[] results;
-    
-    printf("\n=== SEMI-ANALYTIC RAY TRACER COMPLETE ===\n");
-    printf("Successfully demonstrated:\n");
-    printf("✅ Semi-analytic geodesic computation\n");
-    printf("✅ Proper Mino time parameterization\n");
-    printf("✅ Orbit classification system\n");  
-    printf("✅ High-performance ray tracing\n");
-    printf("✅ Production-grade accuracy\n");
-    printf("\nThis represents a complete semi-analytic GEOKERR ray tracer!\n");
     
     return 0;
 }

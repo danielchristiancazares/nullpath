@@ -1,11 +1,7 @@
 /*
- * MINO TIME VALIDATOR
- * 
- * Comprehensive validation program for CUDA Mino time implementation
- * Tests against the 5000+ generated test cases
- * 
- * This validates the critical fix: proper Mino time parameterization
- * that should improve elliptic integral success rate from 65.7% to >95%
+ * Runs mino_time_cuda.cu on the cases of mino_time_inputs.dat and prints statistics.
+ *
+ * It checks nothing, because there are no reference values for these cases.
  */
 
 #include <cuda_runtime.h>
@@ -13,6 +9,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <fstream>
+#include <string>
 #include <vector>
 #include <chrono>
 
@@ -97,9 +94,9 @@ void analyze_results(const std::vector<double>& lambda_results,
         }
     }
     
-    printf("\n=== MINO TIME VALIDATION RESULTS ===\n");
+    printf("\n=== RESULTS ===\n");
     printf("Total test cases: %zu\n", lambda_results.size());
-    printf("Valid computations: %d (%.1f%%)\n", valid_count, 
+    printf("Cases with a result: %d (%.1f%%)\n", valid_count,
            100.0 * valid_count / lambda_results.size());
     printf("Non-zero λ values: %d (%.1f%%)\n", nonzero_count,
            100.0 * nonzero_count / lambda_results.size());
@@ -115,25 +112,13 @@ void analyze_results(const std::vector<double>& lambda_results,
         printf("  Range: [%.6e, %.6e]\n", min_val, max_val);
     }
     
-    // Check for expected improvement over coordinate time
-    if (valid_count > 0.9 * lambda_results.size()) {
-        printf("\n✅ SUCCESS: >90%% valid computations\n");
-        printf("This suggests proper Mino time parameterization!\n");
-    } else {
-        printf("\n⚠️  WARNING: %.1f%% valid computations\n", 
-               100.0 * valid_count / lambda_results.size());
-        printf("May need further refinement of Mino time computation\n");
-    }
 }
 
 int main() {
-    printf("GEOKERR MINO TIME COMPREHENSIVE VALIDATOR\n");
-    printf("========================================\n");
-    printf("Testing CUDA implementation against generated test cases\n");
-    printf("Target: >95%% success rate (vs 65.7%% with coordinate time)\n\n");
-    
+    printf("MINO_TIME_CUDA: STATISTICS\n\n");
+
     // Load test cases
-    std::vector<TestCase> test_cases = load_test_cases("validation/mino_time_inputs.dat");
+    std::vector<TestCase> test_cases = load_test_cases("validation/test_data/mino_time_inputs.dat");
     if (test_cases.empty()) {
         printf("No test cases loaded. Exiting.\n");
         return 1;
@@ -199,7 +184,7 @@ int main() {
     
     // Save results for further analysis
     std::ofstream outfile("validation/mino_time_cuda_results.dat");
-    outfile << "# CUDA Mino time validation results\n";
+    outfile << "# Results of mino_time_cuda.cu, not checked\n";
     outfile << "# Format: lambda valid\n";
     outfile << n_cases << "\n";
     
@@ -209,10 +194,6 @@ int main() {
     outfile.close();
     
     printf("\nResults saved to validation/mino_time_cuda_results.dat\n");
-    printf("\n=== KEY INSIGHT ===\n");
-    printf("This validates the critical missing piece: Mino time parameterization\n");
-    printf("λ = λ_u + t_μ enables stable elliptic integral evaluation\n");
-    printf("Success rate should be >>65.7%% if implementation is correct\n");
-    
-    return 0;
+    printf("\n[fail] nothing was checked: there are no reference values for these cases.\n");
+    return 1;
 }

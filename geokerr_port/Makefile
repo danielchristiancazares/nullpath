@@ -10,7 +10,8 @@ FFLAGS = -O3 -fdefault-real-8 -fdefault-double-8 -ffixed-line-length-132
 
 NVCC = nvcc
 SM ?= 89
-NVFLAGS = -O3 -arch=sm_$(SM) -std=c++17 -allow-unsupported-compiler
+# _USE_MATH_DEFINES: M_PI on Windows
+NVFLAGS = -O3 -arch=sm_$(SM) -std=c++17 -allow-unsupported-compiler -D_USE_MATH_DEFINES
 NVLIBS = -lcudart
 
 # Directories
@@ -34,15 +35,20 @@ help:
 	@echo "  fortran    - Build FORTRAN reference implementations"
 	@echo "  ref-lib    - Build FORTRAN shared library (libgeokerr_ref.so)"
 	@echo "  cuda       - Build CUDA implementations"
-	@echo "  validate   - Run validation tests"
-	@echo "  test       - Run quick functionality tests"
+	@echo "  validate   - Compare the CUDA elliptic integrals with proven values"
+	@echo "  test       - Same as validate"
+	@echo "  reference-data - Ask the original GeoKerr again and check NullPath against it"
 	@echo "  clean      - Clean build artifacts"
 	@echo ""
 	@echo "Files built in $(BUILD_DIR)/ and $(REF_BUILD_DIR)/"
 
 # Create build directories
 $(BUILD_DIR):
+ifeq ($(OS),Windows_NT)
+	@pwsh -NoProfile -Command "New-Item -ItemType Directory -Force -Path '$(BUILD_DIR)' | Out-Null"
+else
 	mkdir -p $(BUILD_DIR)
+endif
 
 $(REF_BUILD_DIR):
 	mkdir -p $(REF_BUILD_DIR)
@@ -94,17 +100,15 @@ $(BUILD_DIR)/geokerr_compare: $(CUDA_DIR)/geokerr_compare.cu $(CUDA_DIR)/geokerr
 	$(NVCC) $(NVFLAGS) $(CUDA_DIR)/geokerr_compare.cu $(BUILD_DIR)/carlson_elliptic.o $(BUILD_DIR)/geokerr_complete.o -o $@ $(NVLIBS)
 
 # Validation and testing
-validate: cuda fortran
+validate: $(BUILD_DIR) $(BUILD_DIR)/carlson_validator
 	@echo "Running CUDA Carlson validation..."
-	cd $(BUILD_DIR) && ./carlson_validator
+	cd $(BUILD_DIR) && "./carlson_validator"
 
-test: $(BUILD_DIR)/carlson_validator
-	@echo "Running basic CUDA functionality test..."
-	cd $(BUILD_DIR) && echo "Test functionality placeholder"
+test: validate
 
-# Reference data generation (requires Python environment)
-reference-data: fortran
-	cd $(VALIDATION_DIR) && ./scripts/run_validation.sh
+# Reference data generation
+reference-data:
+	./$(SCRIPTS_DIR)/run_validation.sh
 
 # Clean build artifacts
 clean:

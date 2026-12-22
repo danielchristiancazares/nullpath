@@ -1,9 +1,8 @@
 /*
- * COMPLETE GEOKERR VALIDATION SUITE
- * 
- * Comprehensive validation of the complete semi-analytic GEOKERR implementation
- * Tests all components: orbit classification, radial solver, polar solver,
- * and Mino time computation against extensive test cases.
+ * Runs geokerr_complete.cu on the cases of mino_time_inputs.dat, prints statistics and measures the speed.
+ *
+ * It checks nothing, because there are no reference values for these cases. geokerr_compare.cu compares the solver with
+ * the original GeoKerr.
  */
 
 #include <cuda_runtime.h>
@@ -11,6 +10,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include <fstream>
+#include <string>
 #include <vector>
 #include <chrono>
 
@@ -111,9 +111,9 @@ void analyze_complete_results(const std::vector<double>& lambda_results,
         }
     }
     
-    printf("\n=== COMPLETE GEOKERR VALIDATION RESULTS ===\n");
+    printf("\n=== RESULTS ===\n");
     printf("Total test cases: %zu\n", valid_results.size());
-    printf("Valid computations: %d (%.1f%%)\n", valid_count, 
+    printf("Cases with a result: %d (%.1f%%)\n", valid_count,
            100.0 * valid_count / valid_results.size());
     
     printf("\nOrbit Classification (NCASE) Results:\n");
@@ -136,18 +136,6 @@ void analyze_complete_results(const std::vector<double>& lambda_results,
     if (nonzero_muf > 0) {
         printf("  Mean μ_f: %.6e\n", muf_sum / nonzero_muf);
         printf("  Range: [%.6e, %.6e]\n", muf_min, muf_max);
-    }
-    
-    // Overall assessment
-    printf("\n=== ASSESSMENT ===\n");
-    if (valid_count > 0.95 * valid_results.size()) {
-        printf("✅ EXCELLENT: >95%% success rate - Semi-analytic method working!\n");
-    } else if (valid_count > 0.8 * valid_results.size()) {
-        printf("✅ GOOD: >80%% success rate - Substantial improvement\n");
-    } else if (valid_count > 0.5 * valid_results.size()) {
-        printf("⚠️  FAIR: >50%% success rate - Some improvement\n");
-    } else {
-        printf("❌ POOR: <50%% success rate - Need more work\n");
     }
     
     // Check orbit classification coverage
@@ -221,16 +209,10 @@ void benchmark_performance(const std::vector<CompleteTestCase>& test_cases, int 
 }
 
 int main() {
-    printf("COMPLETE GEOKERR SEMI-ANALYTIC VALIDATION SUITE\n");
-    printf("===============================================\n");
-    printf("Testing complete GEOKERR implementation with:\n");
-    printf("- Orbit classification (NCASE)\n");
-    printf("- Radial geodesic solver (GEOR)\n");
-    printf("- Polar geodesic solver (GEOMU)\n");
-    printf("- Mino time computation (GEOPHITIME)\n\n");
-    
+    printf("GEOKERR_COMPLETE: STATISTICS AND SPEED\n\n");
+
     // Load test cases
-    std::vector<CompleteTestCase> test_cases = load_complete_test_cases("validation/mino_time_inputs.dat");
+    std::vector<CompleteTestCase> test_cases = load_complete_test_cases("validation/test_data/mino_time_inputs.dat");
     if (test_cases.empty()) {
         printf("No test cases loaded. Exiting.\n");
         return 1;
@@ -282,7 +264,7 @@ int main() {
     
     // Save results for further analysis
     std::ofstream outfile("validation/complete_geokerr_results.dat");
-    outfile << "# Complete GEOKERR validation results\n";
+    outfile << "# Results of geokerr_complete.cu, not checked\n";
     outfile << "# Format: lambda muf ncase valid\n";
     outfile << n_cases << "\n";
     
@@ -293,14 +275,6 @@ int main() {
     outfile.close();
     
     printf("\nResults saved to validation/complete_geokerr_results.dat\n");
-    printf("\n=== COMPLETE GEOKERR VALIDATION SUMMARY ===\n");
-    printf("Successfully implemented and validated:\n");
-    printf("✅ Mino time parameterization (λ = λ_u + t_μ)\n");
-    printf("✅ Orbit classification system (NCASE 1-8)\n");
-    printf("✅ Semi-analytic radial solver (GEOR)\n");
-    printf("✅ Semi-analytic polar solver (GEOMU)\n");
-    printf("✅ Complete geodesic computation pipeline\n");
-    printf("\nThis represents a complete semi-analytic GEOKERR implementation!\n");
-    
-    return 0;
+    printf("\n[fail] nothing was checked: there are no reference values for these cases. Use geokerr_compare.\n");
+    return 1;
 }

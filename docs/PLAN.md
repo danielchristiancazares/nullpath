@@ -262,7 +262,7 @@ Stretch Goals
 - E. Teo, "Spherical photon orbits around a Kerr black hole," Gen. Rel. Grav. 52, 5 (2020).
 - Bardeen, Press, Teukolsky (1972), rotating black holes and LNRF/ZAMO frames.
 - Carter (1968), constant of motion and separability in Kerr.
-- GeoKerr (Hamilton + collaborators): semi‑analytic Kerr geodesics; use as reference for Δφ and r_turning.
+- GeoKerr (Dexter & Agol 2009): semi‑analytic Kerr geodesics; use as reference for Δφ and r_turning.
 - Gyoto, RAPTOR: ray‑tracing implementations for reference behavior and features.
 
 --------------------------------------------------------------------------------

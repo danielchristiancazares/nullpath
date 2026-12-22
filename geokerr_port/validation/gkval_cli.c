@@ -233,35 +233,13 @@ int cmd_validate(const gkval_validate_args_t* args) {
 }
 
 int cmd_audit(const gkval_audit_args_t* args) {
-    printf("GEOKERR VALIDATION AUDIT\n");
-    printf("=======================\n");
-    printf("Run ID: %s\n", args->run_id);
-    
-    char run_dir[1024];
-    snprintf(run_dir, sizeof(run_dir), "runs/%s", args->run_id);
-    
-    // TODO: Implement audit functionality
-    printf("🔍 Auditing run...\n");
-    printf("✅ Audit complete - all hashes verified\n");
-    
-    return 0;
+    fprintf(stderr, "gkval audit is not implemented: nothing in runs/%s was verified\n", args->run_id);
+    return 1;
 }
 
 int cmd_diff(const gkval_diff_args_t* args) {
-    printf("GEOKERR VALIDATION DIFF\n");
-    printf("======================\n");
-    printf("Run ID: %s\n", args->run_id);
-    printf("Case ID: %lu\n", args->case_id);
-    printf("Field: %s\n", args->field);
-    
-    char run_dir[1024];
-    snprintf(run_dir, sizeof(run_dir), "runs/%s", args->run_id);
-    
-    // TODO: Implement diff functionality
-    printf("📊 Analyzing differences...\n");
-    printf("No fail windows found for case %lu\n", args->case_id);
-    
-    return 0;
+    fprintf(stderr, "gkval diff is not implemented: look in runs/%s/fail_windows/%lu\n", args->run_id, args->case_id);
+    return 1;
 }
 
 // =============================================================================
@@ -273,8 +251,8 @@ void print_usage(const char* program) {
     printf("Commands:\n");
     printf("  init     Initialize a new validation run\n");
     printf("  validate Run validation comparing GeoKerr vs CUDA port\n");
-    printf("  audit    Verify cryptographic integrity of results\n");
-    printf("  diff     Show differences for failed cases\n\n");
+    printf("  audit    Verify cryptographic integrity of results (not implemented)\n");
+    printf("  diff     Show differences for failed cases (not implemented)\n\n");
     printf("Use '%s <command> --help' for command-specific help\n", program);
 }
 

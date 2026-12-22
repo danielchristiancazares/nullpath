@@ -2,6 +2,8 @@
 
 Comprehensive cryptographic validation system for comparing GEOKERR FORTRAN reference against CUDA port implementations.
 
+> **Status:** `validate` compares one path from the unfinished solver `geokerr_complete.cu` with the original GeoKerr. The three runs recorded in `runs/` all stopped at a mismatch. `audit`, `diff`, resuming and batches of cases are not implemented.
+
 ## Features
 
 - **Cryptographic Validation**: BLAKE3 hashing with Merkle tree proofs
@@ -9,7 +11,6 @@ Comprehensive cryptographic validation system for comparing GEOKERR FORTRAN refe
 - **Crash-Safe Resume**: Automatic recovery from interruptions  
 - **Fail Window Analysis**: ±32 sample context around failures
 - **Minimal Storage**: ~1-2KB per passing case, cryptographic audit trails
-- **Production Ready**: Handles millions of geodesic cases
 
 ## Quick Start
 
@@ -23,11 +24,8 @@ make
 # Run validation (CUDA vs FORTRAN)  
 ./build/gkval validate TEST ../build/geodesic_batch
 
-# Verify integrity
-./build/gkval audit TEST
-
-# Analyze failures
-./build/gkval diff TEST 12345 phi
+# See where the paths differ
+ls runs/TEST/fail_windows
 ```
 
 ## Architecture
@@ -68,8 +66,8 @@ Default tolerances:
 ## Integration
 
 The framework connects to existing implementations:
-- **CUDA**: Calls `compute_geokerr_complete_cuda()` 
-- **FORTRAN**: Executes `geodesic_batch` with proper file I/O
+- **CUDA**: Calls `geokerr_complete_stream_cuda()`
+- **FORTRAN**: Calls the original GeoKerr through `geokerr_eval_lambda` in `libgeokerr_ref.so` (`make ref-lib` in the parent folder). The path to an executable is not used
 
 ## Storage Efficiency
 
