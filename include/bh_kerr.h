@@ -14,6 +14,7 @@
  * - Doppler g-factor for disk emission with relativistic beaming
  * - Ergosphere detection for camera placement validation
  * - Closed-form photon capture test (kerr_photon_captured), with no integration at all
+ * - The point of the sky a photon came from (kerr_photon_origin), with no cut-off radius
  *
  * The Kerr metric in Boyer-Lindquist coordinates (t, r, theta, phi) is:
  *
@@ -1078,6 +1079,85 @@ __device__ __host__ inline bool kerr_photon_captured(double M, double a, double 
 
     const double r_orbit = M + x;
     return r <= r_orbit || K * x * x < 4.0 * r_orbit * r_orbit * (x * x - d2) * E * E;
+}
+
+/* ============================================================================
+ * WHERE A PHOTON CAME FROM
+ * ============================================================================
+ */
+
+/**
+ * @brief The point of the sky a photon came from, exactly at infinity.
+ *
+ * Follows the photon back in time. Let w = 1/r, let n be the unit vector from the hole to the photon
+ * (z is the spin axis), and let K be Carter's constant as in kerr_photon_captured. With E = -p_t,
+ * L = p_phi, A = a E, B = a (A - L) and a clock that runs as dlambda = (r^2 + a^2 cos^2(theta)) dtau
+ * (Mino time), Carter's equations become two separate motions and a rotation of n about the axis:
+ *
+ *   w''  = 2 B w (E + B w^2) - K w (1 - 3 M w + 2 a^2 w^2)
+ *   n''  = A^2 n_z e_z - (K + A^2 - 2 B E + 2 A^2 n_z^2) n
+ *   phi' = a w (2 M E - a L w) / (1 - 2 M w + a^2 w^2)      (the hole drags space around)
+ *
+ * For a = 0 these are the orbit equation u'' = -u + 3 u^2 and a circle. Nothing is singular at the
+ * axis, and w = 0 is only a finite time away, so there is no outer radius to choose.
+ *
+ * @param M Black hole mass.
+ * @param a Spin parameter (|a| < M).
+ * @param at The photon anywhere outside the horizon and off the axis.
+ * @param[out] sky Unit vector toward the point it came from; its azimuth is measured like at.phi.
+ * @return false if the numerical orbit fell into the hole or did not end. This can happen only to a
+ *         photon within rounding of the edge of the shadow, or to one that kerr_photon_captured claims.
+ *
+ * @see Carter (1968), Global structure of the Kerr family of gravitational fields.
+ */
+__device__ __host__ inline bool kerr_photon_origin(double M, double a, const GeodesicStateD& at, double sky[3]) {
+    const double E = -at.pt, L = at.pphi, A = a * E, B = a * (A - L);
+    const double s = sin(at.theta), c = cos(at.theta), k = A * s - L / s;
+    const double K = at.ptheta * at.ptheta + k * k, C = K + A * A - 2.0 * B * E;
+
+    // Position and velocity of (w, n). Going back in time turns every velocity around.
+    const double w0 = 1.0 / at.r, cp = cos(at.phi), sp = sin(at.phi), up = -at.ptheta, along = -L / s;
+    double x[4] = {w0, s * cp, s * sp, c};
+    double v[4] = {(1.0 - 2.0 * M * w0 + a * a * w0 * w0) * at.pr, c * cp * up - sp * along, c * sp * up + cp * along, -s * up};
+    double turn = 0.0;
+
+    auto force = [&](const double* q, double* f) {
+        const double w = q[0], g = C + 2.0 * A * A * q[3] * q[3];
+        f[0] = w * (2.0 * B * (E + B * w * w) - K * (1.0 - 3.0 * M * w + 2.0 * a * a * w * w));
+        f[1] = -g * q[1];
+        f[2] = -g * q[2];
+        f[3] = (A * A - g) * q[3];
+    };
+    auto drag = [&](double w) { return a * w * (2.0 * M * E - a * L * w) / (1.0 - 2.0 * M * w + a * a * w * w); };
+
+    // Fourth-order Runge-Kutta-Nystrom, 0.02 rad of orbit at a time
+    const double h_max = 0.02 / sqrt(K + 3.0 * A * A + 2.0 * fabs(B) * E);
+    for (int i = 0; i < 10000; ++i) {
+        const bool last = v[0] < 0.0 && x[0] < -v[0] * h_max;
+        const double h = last ? -x[0] / v[0] : h_max;
+        double f1[4], f2[4], f3[4], mid[4], end[4];
+        force(x, f1);
+        for (int j = 0; j < 4; ++j) mid[j] = x[j] + h * (0.5 * v[j] + 0.125 * h * f1[j]);
+        force(mid, f2);
+        for (int j = 0; j < 4; ++j) end[j] = x[j] + h * (v[j] + 0.5 * h * f2[j]);
+        force(end, f3);
+        turn -= h / 6.0 * (drag(x[0]) + 4.0 * drag(mid[0]) + drag(end[0]));
+        for (int j = 0; j < 4; ++j) {
+            x[j] += h * (v[j] + h / 6.0 * (f1[j] + 2.0 * f2[j]));
+            v[j] += h / 6.0 * (f1[j] + 4.0 * f2[j] + f3[j]);
+        }
+        if (M * x[0] > 1.0) return false; // inside the horizon
+        if (last) {
+            // Less than a thousandth of a step is left to w = 0, short enough for a straight line
+            const double rest = -x[0] / v[0], ct = cos(turn), st = sin(turn);
+            for (int j = 1; j < 4; ++j) x[j] += rest * v[j];
+            sky[0] = ct * x[1] - st * x[2];
+            sky[1] = st * x[1] + ct * x[2];
+            sky[2] = x[3];
+            return true;
+        }
+    }
+    return false;
 }
 
 #pragma endregion

@@ -1,8 +1,9 @@
 // Renders small pictures with render.cu and checks them against what an upright camera must see.
 //
 // Without spin a photon stays in one plane, so every pixel is followed back here with the textbook orbit equation
-// u'' = -u + 3 u^2 (u = M/r, derivative with respect to the angle around the hole). With spin, the left and right edges
-// of the shadow seen from the equator are Bardeen's closed forms. Nothing below uses bh_kerr.h.
+// u'' = -u + 3 u^2 (u = M/r, derivative with respect to the angle around the hole). With spin, seen from the equator, the
+// left and right edges of the shadow are Bardeen's closed forms, and the left and right images of a star behind the hole
+// are where Carter's equations put them. Nothing below uses bh_kerr.h.
 
 #define main render_main
 #include "../render.cu"
@@ -10,13 +11,14 @@
 
 static const char* PICTURE = "bin/render_test.ppm";
 static const int W = 240, H = 135;
-static const double FOV = 14.0, R_CAM = 100.0, GAIN = 1500.0; // R_CAM in units of M
+static const double R_CAM = 100.0, GAIN = 1500.0; // R_CAM in units of M
 
 struct Vec { double x, y, z; };
 static Vec combine(double a, Vec p, double b, Vec q) { return {a * p.x + b * q.x, a * p.y + b * q.y, a * p.z + b * q.z}; }
 
 static std::vector<unsigned char> picture(std::vector<const char*> options) {
-    std::vector<const char*> args = {"render", "--w", "240", "--h", "135", "--fov", "14", "--rcam", "50", "--disk-gain", "1500", "--out", PICTURE};
+    std::vector<const char*> args = {"render", "--w", "240", "--h", "135", "--rcam", "50", "--disk-gain", "1500",
+                                     "--bg-sigma", "1", "--bg-bright", "6", "--out", PICTURE};
     args.insert(args.end(), options.begin(), options.end());
     std::vector<unsigned char> rgb(3 * W * H);
     FILE* f = render_main((int)args.size(), const_cast<char**>(args.data())) == 0 ? fopen(PICTURE, "rb") : nullptr;
@@ -35,12 +37,13 @@ struct Seen {
     bool captured;     // the hole is behind this pixel
     double disk;       // red brightness of the disk, summed over the crossings that count
     bool unsure;       // within a hair of an edge
+    Vec sky;           // unit vector toward the point of the sky behind everything
 };
 
 // Follow the light of one pixel back from a camera at rest at polar angle theta, no spin
-static Seen follow(int x, int y, double theta, int orders) {
+static Seen follow(int x, int y, double theta, double fov, int orders) {
     const float2 j = jitter(x, y, 0);
-    const double t = std::tan(FOV * BH_PI_D / 360.0);
+    const double t = std::tan(fov * BH_PI_D / 360.0);
     const double right = (2.0 * (x + 0.5 + j.x) / W - 1.0) * t * W / H, up = (1.0 - 2.0 * (y + 0.5 + j.y) / H) * t;
     const double side = std::hypot(right, up), alpha = std::atan(side); // angle from the hole's center
 
@@ -50,11 +53,11 @@ static Seen follow(int x, int y, double theta, int orders) {
 
     const double f = 1.0 - 2.0 / R_CAM, b = R_CAM * std::sin(alpha) / std::sqrt(f);
     double u = 1.0 / R_CAM, v = std::sqrt(f) / (R_CAM * std::tan(alpha)); // v = du/dphi
-    Seen s = {b * b < 27.0, 0.0, std::fabs(b * b / 27.0 - 1.0) < 1e-3};
+    Seen s = {b * b < 27.0, 0.0, std::fabs(b * b / 27.0 - 1.0) < 1e-3, {}};
 
     // The orbit crosses the disk's plane at this angle and every half turn after it
     double leg = out.z > 0.0 ? std::atan2(out.z, -across.z) : std::atan2(-out.z, across.z);
-    for (double phi = 0.0; orders > 0; leg = BH_PI_D) {
+    for (double phi = 0.0;; leg = BH_PI_D) {
         const int n = (int)(leg / 0.005) + 1;
         const double h = leg / n;
         auto accel = [](double w) { return w * (3.0 * w - 1.0); };
@@ -62,54 +65,97 @@ static Seen follow(int x, int y, double theta, int orders) {
             const double k1 = accel(u), k2 = accel(u + 0.5 * h * v + 0.125 * h * h * k1), k3 = accel(u + h * v + 0.5 * h * h * k2);
             u += h * v + h * h / 6.0 * (k1 + 2.0 * k2);
             v += h / 6.0 * (k1 + 4.0 * k2 + k3);
-            if (u < 0.0 || u > 0.5) return s; // out to the sky, or back to the horizon
+            if (u < 0.0) { // out to the sky
+                phi += (i + 1) * h - u / v;
+                s.sky = combine(std::cos(phi), out, std::sin(phi), across);
+            }
+            if (u < 0.0 || u > 0.5) return s; // or back to the horizon
         }
         phi += leg;
         const double r = 1.0 / u;
         s.unsure |= std::fabs(r / 6.0 - 1.0) < 2e-3 || std::fabs(r / 40.0 - 1.0) < 2e-3;
-        if (r > 6.0 && r < 40.0) {
+        if (r > 6.0 && r < 40.0 && orders > 0) {
             // The photon travels toward the camera, and the disk circles toward +phi
             const double L = -b * (out.x * across.y - out.y * across.x);
             const double g = std::sqrt(1.0 - 3.0 / r) / (1.0 - L * std::pow(r, -1.5));
             s.disk += 0.01 * GAIN * g * g * g / (r * r);
-            --orders;
+            if (--orders == 0) return s;
         }
     }
-    return s;
 }
 
-static int check_without_spin(const char* theta, const char* orders, const char* mode) {
-    const auto rgb = picture({"--theta", theta, "--disk-max-orders", orders, "--mode", mode});
+// Red brightness of the sky: one star straight behind the hole, or a gradient with a bright band along the equator
+static double sky_red(Vec n, double theta, bool star) {
+    if (star) {
+        const double angle = std::acos(std::fmin(1.0, -(n.x * std::sin(theta) + n.z * std::cos(theta)))) * 180.0 / BH_PI_D;
+        return 6.0 * std::exp(-0.5 * angle * angle) + 0.02;
+    }
+    const double v = 0.5 - 0.5 * n.z;
+    return 0.02 * (1.0 - v) + 0.08 * v + 0.4 * std::exp(-50.0 * (v - 0.5) * (v - 0.5));
+}
+
+static int check_without_spin(const char* theta, const char* fov, const char* orders, const char* bg, const char* mode) {
+    std::vector<const char*> options = {"--theta", theta, "--fov", fov, "--disk-max-orders", orders, "--bg", bg, "--mode", mode};
+    if (std::atoi(orders) == 0) options.push_back("--no-disk");
+    const auto rgb = picture(options);
+    const double angle = std::atof(theta) * BH_PI_D / 180.0;
     int checked = 0, wrong = 0;
     for (int y = 0; y < H; ++y) {
         for (int x = 0; x < W; ++x) {
-            const Seen s = follow(x, y, std::atof(theta) * BH_PI_D / 180.0, std::atoi(orders));
-            if (s.unsure || (!s.captured && s.disk == 0.0)) continue; // an edge, or the sky
+            const Seen s = follow(x, y, angle, std::atof(fov), std::atoi(orders));
+            if (s.unsure) continue;
+            const double red = s.disk > 0.0 ? s.disk : s.captured ? 0.0 : sky_red(s.sky, angle, bg[0] == 'p');
             ++checked;
-            wrong += std::abs(rgb[3 * (y * W + x)] - level(s.disk)) > 1;
+            wrong += std::abs(rgb[3 * (y * W + x)] - level(red)) > 1;
         }
     }
-    std::printf("[picture] no spin, theta %s, disk orders %s, %s: %d disk and shadow pixels, %d wrong\n", theta, orders, mode, checked, wrong);
-    return wrong + (checked < 10000);
+    std::printf("[picture] no spin, theta %s, fov %s, disk orders %s, sky %s, %s: %d of %d pixels checked, %d wrong\n",
+                theta, fov, orders, bg, mode, checked, W * H, wrong);
+    return wrong + (checked < 0.98 * W * H);
+}
+
+// How far from the center of the picture, in pixels, a camera on the equator at radius r sees the photon with L/E = b. The
+// camera has no angular momentum; from far away one at rest sees the same.
+static double offset(double a, double r, double b, const char* fov) {
+    const double D = r * r - 2.0 * r + a * a, A = (r * r + a * a) * (r * r + a * a) - a * a * D;
+    const double sine = r * r * std::sqrt(D) * b / (A - 2.0 * a * r * b);
+    return std::fabs(std::tan(std::asin(sine))) / std::tan(std::atof(fov) * BH_PI_D / 360.0) * H / 2.0;
+}
+
+// L/E of the circular photon orbit that runs toward +phi (sign = +1) or -phi (-1), and its radius q
+static double circular(double a, double sign, double& q) {
+    q = 2.0 * (1.0 + std::cos(2.0 / 3.0 * std::acos(-sign * a)));
+    return -(q * q * q - 3.0 * q * q + a * a * q + a * a) / (a * (q - 1.0));
+}
+
+// The angle a photon in the plane of the equator sweeps from the sky to the camera
+static double sweep(double a, double r, double b) {
+    const double k = (b - a) * (b - a), c2 = 2.0 * a * (a - b) - k, h = 2e-4;
+    auto accel = [&](double w) { return w * (c2 + 3.0 * k * w); }; // the w^3 term is a^2 ((a - b)^2 - k) = 0
+    auto turn = [&](double w) { return b + a * w * (2.0 - a * b * w) / (1.0 - 2.0 * w + a * a * w * w); };
+    double w = 1.0 / r, v = std::sqrt(1.0 + w * w * (c2 + 2.0 * k * w)), phi = 0.0;
+    while (w > 0.0) {
+        const double k1 = accel(w), k2 = accel(w + 0.5 * h * v + 0.125 * h * h * k1), k3 = accel(w + h * v + 0.5 * h * h * k2);
+        phi += h * turn(w + 0.5 * h * v);
+        w += h * v + h * h / 6.0 * (k1 + 2.0 * k2);
+        v += h / 6.0 * (k1 + 4.0 * k2 + k3);
+    }
+    return phi;
 }
 
 // Seen from the equator, the shadow of a spinning hole reaches as far as the two circular photon orbits
-static int check_with_spin(const char* spin, const char* rcam, const char* fov, const char* mode) {
+static int check_shadow(const char* spin, const char* rcam, const char* fov, const char* mode) {
     const auto rgb = picture({"--spin", spin, "--rcam", rcam, "--fov", fov, "--mode", mode, "--no-disk"});
     int left = 0, right = 0;
     for (int x = 0; x < W; ++x) {
         const int i = 3 * (H / 2 * W + x);
         if (rgb[i] + rgb[i + 1] + rgb[i + 2] == 0) ++(x < W / 2 ? left : right);
     }
-    // For a camera without angular momentum; from far away one at rest sees the same
     const double a = std::atof(spin), r = 2.0 * std::atof(rcam);
-    const double D = r * r - 2.0 * r + a * a, A = (r * r + a * a) * (r * r + a * a) - a * a * D;
     auto edge = [&](double sign) { // +1: the left side, where the light runs toward +phi
-        const double q = 2.0 * (1.0 + std::cos(2.0 / 3.0 * std::acos(-sign * a)));
-        if (r < q) return W / 2.0; // from inside the orbit, that whole side is dark
-        const double b = -(q * q * q - 3.0 * q * q + a * a * q + a * a) / (a * (q - 1.0));
-        const double s = r * r * std::sqrt(D) * b / (A - 2.0 * a * r * b); // sine of the angle from the center
-        return std::fabs(std::tan(std::asin(s))) / std::tan(std::atof(fov) * BH_PI_D / 360.0) * H / 2.0;
+        double q;
+        const double b = circular(a, sign, q);
+        return r < q ? W / 2.0 : offset(a, r, b, fov); // from inside the orbit, that whole side is dark
     };
     const bool ok = std::fabs(left - edge(1.0)) < 1.5 && std::fabs(right - edge(-1.0)) < 1.5;
     std::printf("[picture] spin %s, camera at %s Rs, %s: shadow %d px left and %d px right of the center, expected %.1f and %.1f\n",
@@ -117,14 +163,44 @@ static int check_with_spin(const char* spin, const char* rcam, const char* fov, 
     return !ok;
 }
 
+// A star straight behind a hole is seen as a ring. Spin pushes the ring to one side.
+static int check_ring(const char* spin, const char* rcam, const char* fov, const char* mode) {
+    const auto rgb = picture({"--spin", spin, "--rcam", rcam, "--fov", fov, "--mode", mode, "--no-disk", "--bg", "point", "--bg-bright", "0.9"});
+    const double a = std::atof(spin), r = 2.0 * std::atof(rcam);
+    double seen[2], expected[2];
+    for (int side = 0; side < 2; ++side) {
+        double sum = 0.0, weight = 0.0;
+        for (int i = 0; i < W / 2; ++i) { // outward from the center
+            const double light = std::pow(rgb[3 * (H / 2 * W + (side == 0 ? W / 2 - 1 - i : W / 2 + i))] / 255.0, 2.2) - 0.02;
+            if (light > 0.02) { sum += light * (i + 0.5); weight += light; }
+        }
+        seen[side] = sum / weight;
+        // The image is where the light has gone half way round the hole
+        const double sign = side == 0 ? 1.0 : -1.0;
+        double q, near = std::fabs(circular(a, sign, q)) * 1.001, far = 0.9 * r;
+        while (far - near > 1e-9) {
+            const double b = 0.5 * (near + far);
+            (std::fabs(sweep(a, r, sign * b)) > BH_PI_D ? near : far) = b;
+        }
+        expected[side] = offset(a, r, sign * near, fov);
+    }
+    const bool ok = std::fabs(seen[0] - expected[0]) < 1.0 && std::fabs(seen[1] - expected[1]) < 1.0;
+    std::printf("[picture] spin %s, camera at %s Rs, %s: ring %.1f px left and %.1f px right of the center, expected %.1f and %.1f\n",
+                spin, rcam, mode, seen[0], seen[1], expected[0], expected[1]);
+    return !ok;
+}
+
 int main() {
     int wrong = 0;
     for (const char* mode : {"balanced", "accurate"}) {
-        wrong += check_without_spin("80", "1", mode);
-        wrong += check_without_spin("130", "3", mode);
-        wrong += check_with_spin("0.9", "50", "14", mode);
-        wrong += check_with_spin("-0.9", "50", "14", mode);
-        wrong += check_with_spin("0.998", "0.9", "120", mode); // inside the ergosphere
+        wrong += check_without_spin("80", "14", "1", "gradient", mode);
+        wrong += check_without_spin("130", "40", "3", "gradient", mode);
+        wrong += check_without_spin("80", "40", "0", "point", mode);
+        wrong += check_shadow("0.9", "50", "14", mode);
+        wrong += check_shadow("-0.9", "50", "14", mode);
+        wrong += check_shadow("0.998", "0.9", "120", mode); // inside the ergosphere
+        wrong += check_ring("0.9", "10", "80", mode);
+        wrong += check_ring("-0.9", "10", "80", mode);
     }
     std::remove(PICTURE);
     std::puts(wrong == 0 ? "[pass] Picture test." : "[fail] Picture test.");

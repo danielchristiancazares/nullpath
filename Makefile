@@ -25,6 +25,7 @@ TEST := $(BIN)/bh_sanity_test
 TEST_DERIVS := $(BIN)/bh_kerr_derivs
 TEST_EXACT := $(BIN)/schwarzschild_exact_test
 TEST_CAPTURE := $(BIN)/bh_kerr_capture
+TEST_SKY := $(BIN)/bh_kerr_sky
 TEST_PICTURE := $(BIN)/render_test
 TEST_PICTURE32 := $(BIN)/render_test32
 RENDER := $(BIN)/render
@@ -34,6 +35,7 @@ TEST_EXE := $(TEST)$(EXEEXT)
 TEST_DERIVS_EXE := $(TEST_DERIVS)$(EXEEXT)
 TEST_EXACT_EXE := $(TEST_EXACT)$(EXEEXT)
 TEST_CAPTURE_EXE := $(TEST_CAPTURE)$(EXEEXT)
+TEST_SKY_EXE := $(TEST_SKY)$(EXEEXT)
 TEST_PICTURE_EXE := $(TEST_PICTURE)$(EXEEXT)
 TEST_PICTURE32_EXE := $(TEST_PICTURE32)$(EXEEXT)
 RENDER_EXE := $(RENDER)$(EXEEXT)
@@ -108,6 +110,18 @@ ifeq ($(OS),Windows_NT)
 	@pwsh -NoProfile -Command "& '$(TEST_CAPTURE_EXE)'"
 else
 	./$(TEST_CAPTURE_EXE)
+endif
+
+# The point of the sky behind a pixel, against proven values in tests/kerr_golden.h (host-only)
+.PHONY: test-sky run-sky
+test-sky: $(BIN)
+	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude tests/test_kerr_sky.cu -o $(TEST_SKY)
+
+run-sky: test-sky
+ifeq ($(OS),Windows_NT)
+	@pwsh -NoProfile -Command "& '$(TEST_SKY_EXE)'"
+else
+	./$(TEST_SKY_EXE)
 endif
 
 # Rendered pictures against what an upright camera must see, with rays in FP64 and in FP32

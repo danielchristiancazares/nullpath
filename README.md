@@ -8,7 +8,7 @@ NullPath is a CUDA/C++ prototype that integrates photon paths (null geodesics) i
 - Kerr preview: `./bin/render --spin 0.9 --w 1920 --h 1080 --samples 4 --spp-total 16 --checkpoint-every 4 --out kerr.ppm`
 - Tone mapping (recommended): `./bin/render --tonemap reinhard --gamma 2.2 --exposure 0.7 --out frame_tm.ppm`
  - Einstein ring demo (point source at infinity):
-   `./bin/render --bg point --bg-sigma 0.3 --bg-bright 6 --theta 80 --fov 55 --tonemap reinhard --gamma 2.2 --exposure 0.7 --out ring_demo.ppm`
+   `./bin/render --bg point --bg-sigma 0.3 --bg-bright 6 --no-disk --theta 80 --fov 55 --tonemap reinhard --gamma 2.2 --exposure 0.7 --out ring_demo.ppm`
 - Tests: `make quick-test` (honors `BH_NUM_RAYS`)
 - Build app: `make app`
 - Run demo: `./bin/nullpath`
@@ -59,7 +59,7 @@ Notes
 - `--tonemap {none|reinhard}` enables highlight rolloff before quantization. Default `none`.
 
 ### Background Controls
-- `--bg {gradient|point}` selects background. Default `gradient` (sky).
+- `--bg {gradient|point}` selects the sky, which is seen through the bent light around the hole. Default `gradient`, with a bright band in the plane of the disk. `point` is one star straight behind the hole, seen as an Einstein ring. The star stays put, so the ring breaks up when `--phi0` or `--turns` moves the camera.
 - `--bg-sigma deg` angular width (degrees) of the point source Gaussian. Typical 0.2–1.0.
 - `--bg-bright x` peak brightness scale of the point source (before tone mapping). Typical 3–10.
 

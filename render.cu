@@ -76,8 +76,17 @@ __device__ inline float3 shade_disk(float r, float Rs, float g) {
     return make_float3(base.x * I, base.y * I, base.z * I);
 }
 
-__device__ inline float3 shade_background(float u, float v) {
-    // Simple sky gradient with a bright band to mimic stars
+// The color of the sky toward the unit vector n (z is the spin axis)
+__device__ inline float3 shade_sky(const double n[3], float theta_cam, int bg_mode, float bg_sigma_rad, float bg_peak) {
+    if (bg_mode == 1) {
+        // One round star, straight behind the hole for a camera at azimuth 0
+        const double dx = n[0] + sin((double)theta_cam), dy = n[1], dz = n[2] + cos((double)theta_cam);
+        const float angle = (float)(2.0 * asin(fmin(1.0, 0.5 * sqrt(dx*dx + dy*dy + dz*dz)))) / bg_sigma_rad;
+        const float I = bg_peak * expf(-0.5f * angle * angle) + 0.02f;
+        return make_float3(I, I, I);
+    }
+    // Simple sky gradient from north to south, with a bright band in the plane of the disk to mimic stars
+    const float v = (float)(0.5 - 0.5 * n[2]);
     float t = fminf(fmaxf(v, 0.f), 1.f);
     float3 top = make_float3(0.02f, 0.03f, 0.05f);
     float3 bottom = make_float3(0.08f, 0.09f, 0.12f);
@@ -201,15 +210,14 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
         // The constants of motion decide the shadow. Integration only has to find where the ray crosses the disk.
         keep_off_axis(camera, a);
         const bool captured = kerr_photon_captured(M, a, camera.r, camera.theta, camera.pt, camera.ptheta, camera.pphi);
+        const int wanted = disk_on ? disk_max_orders : 0; // how many crossings of the disk count
 
         #if BH_FP64_GEODESIC
         GeodesicStateD state = camera;
         double pt0 = state.pt;
         double pphi0 = state.pphi;
-        double min_r = state.r;
         int orders = 0;
         float3 disk_rgb = make_float3(0,0,0);
-        double prev_theta = state.theta;
         GeodesicStateD prev_state = state;
         const double rin = 3.0 * (double)Rs;
         const double rout = 20.0 * (double)Rs;
@@ -218,7 +226,7 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
         double h_next = -1e30; // adaptive mode: the step suggested by the previous one
         for (int step = 0; step < MAX_INTEGRATION_STEPS; ++step) {
             // No crossing is left once a ray from the hole is inside the disk, or one from the sky has left it behind
-            finished = captured ? state.r < rin : (state.pr < 0.0 && state.r > rout);
+            finished = orders == wanted || (captured ? state.r < rin : (state.pr < 0.0 && state.r > rout));
             if (finished) break;
             double h = -step_length(state);
             if (integrator_mode == 1) {
@@ -229,12 +237,11 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
             } else if (!integrateGeodesicKerrD(state, (double)M, (double)a, h)) {
                 break;
             }
-            min_r = fmin(min_r, state.r);
             double d_prev = prev_state.theta - (double)BH_PI_D*0.5;
             double d_curr = state.theta - (double)BH_PI_D*0.5;
             {
                 // The plane itself belongs to one side, so a step that ends on it is still a single crossing
-                if ((d_prev > 0) != (d_curr > 0) && orders < disk_max_orders) {
+                if ((d_prev > 0) != (d_curr > 0)) {
                     double alpha = d_prev / (d_prev - d_curr);
                     double r_cross = prev_state.r + alpha * (state.r - prev_state.r);
                     if (r_cross >= rin && r_cross <= rout) {
@@ -265,7 +272,6 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
                     }
                 }
             }
-            prev_theta = state.theta;
             prev_state = state;
         }
         #else
@@ -275,28 +281,25 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
         state.ptheta = (float)camera.ptheta; state.pphi = (float)camera.pphi;
         float pt0 = state.pt;
         float pphi0 = state.pphi;
-        float min_r = state.r;
         int orders = 0;
         float3 disk_rgb = make_float3(0,0,0);
-        float prev_theta = state.theta;
         GeodesicState prev_state = state;
         const float rin = 3.0f * Rs;
         const float rout = 20.0f * Rs;
         
         bool finished = false;
         for (int step = 0; step < MAX_INTEGRATION_STEPS; ++step) {
-            finished = captured ? state.r < rin : (state.pr < 0.0f && state.r > rout);
+            finished = orders == wanted || (captured ? state.r < rin : (state.pr < 0.0f && state.r > rout));
             if (finished) break;
             bool ok = false;
             float h = -step_length(state);
             if (a == 0.0f) ok = integrateGeodesic(state, metric, h);
             else ok = integrateGeodesicKerr(state, M, a, h);
             if (!ok) break;
-            min_r = fminf(min_r, state.r);
             float d_prev = prev_state.theta - BH_PI*0.5f;
             float d_curr = state.theta - BH_PI*0.5f;
             {
-                if ((d_prev > 0) != (d_curr > 0) && orders < disk_max_orders) {
+                if ((d_prev > 0) != (d_curr > 0)) {
                     float alpha = d_prev / (d_prev - d_curr);
                     float r_cross = prev_state.r + alpha * (state.r - prev_state.r);
                     if (r_cross >= rin && r_cross <= rout) {
@@ -322,18 +325,21 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
                     }
                 }
             }
-            prev_theta = state.theta;
             prev_state = state;
         }
         #endif
 
+        // Behind everything is the sky. Its light was bent on the way here, so ask where it came from.
+        double sky[3];
+        if (finished && orders == 0 && !captured) finished = kerr_photon_origin(M, a, camera, sky);
+
         float3 color;
         if (!finished) {
-            // Out of steps, or the integrator gave up, before every disk crossing was found. That is no result, so it
+            // Out of steps, or the integrator gave up, before the end of the ray was found. That is no result, so it
             // gets a color no scene contains, and render_one() reports how many rays it happened to.
             color = make_float3(1,0,1);
             atomicAdd(unfinished, 1ull);
-        } else if (orders > 0 && disk_on) {
+        } else if (orders > 0) {
             color = disk_rgb; // it hides whatever is behind it, the hole included
         } else if (captured) {
             color = make_float3(0,0,0);
@@ -357,19 +363,7 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
                 atomicMaxFloat(&inv_max3[1], Erel);
                 atomicMaxFloat(&inv_max3[2], Lrel);
             }
-            if (bg_mode == 1) {
-                // Practical Einstein-ring demo: brighten pixels whose geodesics skim the photon sphere
-                float r_ph = 1.5f * Rs;
-                float width = fmaxf(0.02f * Rs, 0.005f * Rs + 0.02f * bg_sigma_rad * Rs); // empirical width
-                float dr = ((float)min_r - r_ph);
-                float w = expf(-0.5f * (dr / width) * (dr / width));
-                float I = bg_peak * w + 0.02f;
-                color = make_float3(I, I, I);
-            } else {
-                float u = (cam_x * 0.5f + 0.5f);
-                float v = (cam_y * 0.5f + 0.5f);
-                color = shade_background(u, v);
-            }
+            color = shade_sky(sky, theta_cam, bg_mode, bg_sigma_rad, bg_peak);
         }
 
         accum.x += color.x; accum.y += color.y; accum.z += color.z;
