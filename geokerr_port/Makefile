@@ -9,7 +9,8 @@ FC = gfortran
 FFLAGS = -O3 -fdefault-real-8 -fdefault-double-8 -ffixed-line-length-132
 
 NVCC = nvcc
-NVFLAGS = -O3 -arch=sm_60 -std=c++11
+SM ?= 89
+NVFLAGS = -O3 -arch=sm_$(SM) -std=c++17 -allow-unsupported-compiler
 NVLIBS = -lcudart
 
 # Directories
@@ -69,7 +70,7 @@ $(REFLIB): $(REF_BUILD_DIR) $(REF_DIR)/geokerr_eval_lambda.f90 $(REF_DIR)/geoker
 # CUDA implementations
 cuda: $(BUILD_DIR) $(BUILD_DIR)/carlson_validator $(BUILD_DIR)/geokerr_test $(BUILD_DIR)/geokerr_validation $(BUILD_DIR)/geokerr_improved $(BUILD_DIR)/geokerr_final_validation $(BUILD_DIR)/blackhole_raytracer $(BUILD_DIR)/geokerr_compare
 
-$(BUILD_DIR)/carlson_validator: $(CUDA_DIR)/carlson_combined.cu
+$(BUILD_DIR)/carlson_validator: $(CUDA_DIR)/carlson_combined.cu $(CUDA_DIR)/carlson_validator.cu $(CUDA_DIR)/carlson_elliptic.cu
 	$(NVCC) $(NVFLAGS) -o $@ $< $(NVLIBS)
 
 $(BUILD_DIR)/geokerr_test: $(CUDA_DIR)/geokerr_cuda.cu

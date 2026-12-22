@@ -54,9 +54,7 @@
  * For RJ, the algorithm internally uses ETOLRC = 0.5 * ERRTOL for auxiliary
  * RC calls.
  *
- * CURRENT VALUES: These loose tolerances (~0.05-0.08) yield only ~7 significant
- * figures. For high-precision geodesic work targeting 1e-10 to 1e-12 accuracy,
- * use ERRTOL = 1.0e-3 or tighter.
+ * CURRENT VALUES: 1.0e-3 for all four, so only rounding is left, about 1e-15.
  * ============================================================================
  */
 __constant__ double ERRTOL_RF = 1.0e-3;  // ~3e-19 truncation error
@@ -247,7 +245,7 @@ __device__ double carlson_rd(double x, double y, double z) {
  * RJ(x,y,z,p) = integral from 0 to infinity of:
  *   (3/2) * (t+x)^(-1/2) * (t+y)^(-1/2) * (t+z)^(-1/2) * (t+p)^(-1) dt
  * 
- * Where x,y,z >= 0, at most one of them is zero, and p > 0.
+ * Where x,y,z >= 0, at most one of them is zero, and p != 0. For p < 0 it is the Cauchy principal value.
  */
 __device__ double carlson_rj(double x, double y, double z, double p) {
     // Constants
@@ -264,8 +262,8 @@ __device__ double carlson_rj(double x, double y, double z, double p) {
     
     // Validity check
     if (fmin(fmin(x,y),z) < 0.0 || 
-        fmin(fmin(fmin(x+y, x+z), y+z), p) < tiny_rj ||
-        fmax(fmax(fmax(x,y),z),p) > big_rj) {
+        fmin(fmin(fmin(x+y, x+z), y+z), fabs(p)) < tiny_rj ||
+        fmax(fmax(fmax(x,y),z), fabs(p)) > big_rj) {
         return NAN;
     }
     
@@ -296,19 +294,12 @@ __device__ double carlson_rj(double x, double y, double z, double p) {
         double sqrtx = sqrt(xt);
         double sqrty = sqrt(yt);
         double sqrtz = sqrt(zt);
-        double sqrtp = sqrt(pt);
-        double dnm = sqrtp * (sqrtp + sqrtx) * (sqrtp + sqrty) * (sqrtp + sqrtz);
-        
-        if (fabs(dnm) > 1e-15) {
-            sum = sum + fac / dnm;
-        }
-        fac = 0.25 * fac;
         double alamb = sqrtx * (sqrty + sqrtz) + sqrty * sqrtz;
-        double alpha = (pt * (sqrtx + sqrty + sqrtz) + sqrtx * sqrty * sqrtz);
-        alpha = alpha * alpha;
-        double beta = pt * (pt + alamb);
-        beta = beta * beta;
-        
+        double alpha = pt * (sqrtx + sqrty + sqrtz) + sqrtx * sqrty * sqrtz;
+        double beta = pt + alamb;
+        sum = sum + fac * carlson_rc(alpha * alpha, pt * beta * beta);
+        fac = 0.25 * fac;
+
         xt = 0.25 * (xt + alamb);
         yt = 0.25 * (yt + alamb);
         zt = 0.25 * (zt + alamb);

@@ -146,8 +146,8 @@ bool load_reference_results(const std::string& filename, std::vector<TestCase>& 
 /**
  * Analyze validation results and print statistics
  */
-void analyze_results(const std::vector<TestCase>& cases, 
-                    const std::vector<double>& cuda_results) {
+bool analyze_results(const std::vector<TestCase>& cases,
+                     const std::vector<double>& cuda_results) {
     
     std::cout << "\nVALIDATION ANALYSIS" << std::endl;
     std::cout << "==================" << std::endl;
@@ -168,8 +168,9 @@ void analyze_results(const std::vector<TestCase>& cases,
         double ref = cases[i].reference_result;
         double cuda = cuda_results[i];
         
-        // Skip NaN results (likely invalid inputs)
-        if (std::isnan(ref) || std::isnan(cuda)) {
+        if (std::isnan(cuda)) {
+            failed_cases++;
+            std::cout << "FAIL [" << i << "]: " << cases[i].type << " gave no number" << std::endl;
             continue;
         }
         
@@ -246,6 +247,7 @@ void analyze_results(const std::vector<TestCase>& cases,
                   << ", max=" << std::scientific << std::setprecision(3) << max_error
                   << std::endl;
     }
+    return failed_cases == 0;
 }
 
 int main() {
@@ -329,7 +331,7 @@ int main() {
     CUDA_CHECK(cudaMemcpy(cuda_results.data(), d_results, n_cases * sizeof(double), cudaMemcpyDeviceToHost));
     
     // Analyze and report results
-    analyze_results(cases, cuda_results);
+    const bool ok = analyze_results(cases, cuda_results);
     
     // Cleanup
     cudaFree(d_types);
@@ -341,6 +343,7 @@ int main() {
     
     cudaEventDestroy(start);
     cudaEventDestroy(stop);
-    
-    return 0;
+
+    std::cout << (ok ? "\n[pass]" : "\n[fail]") << " Carlson integrals against proven values" << std::endl;
+    return ok ? 0 : 1;
 }

@@ -43,8 +43,7 @@ C     Open output file
           RESULT = 0.0D0
         ENDIF
         
-        WRITE(20,'(A2,1X,4(E20.12,1X),E20.12)') TEST_TYPE, X, Y, Z, P, 
-     &        RESULT
+        WRITE(20,'(A2,5(1X,E25.17))') TEST_TYPE, X, Y, Z, P, RESULT
         
         IF (MOD(I, 1000) .EQ. 0) THEN
           WRITE(6,*) 'Processed', I, 'cases'
@@ -58,7 +57,7 @@ C     Open output file
       
       END
       
-C     Include the Carlson elliptic integral functions from original geokerr
+C     The Carlson elliptic integral functions, with the tolerances of geokerr_original.f
       double precision FUNCTION rf(x,y,z)
 C     COMPUTES CARLSON'S ELLIPTIC INTEGRAL OF THE FIRST KIND
 C     RF(X,Y,Z) = INTEGRAL FROM ZERO TO INFINITY OF
@@ -66,7 +65,7 @@ C                   -1/2     -1/2     -1/2
 C         (1/2)(T+X)   (T+Y)   (T+Z)   DT,
 C     WHERE X,Y,Z ARE NONNEGATIVE AND AT MOST ONE OF THEM IS ZERO.
       implicit double precision (a-h,o-z)
-      parameter(errtol=.08,tiny=1.5e-38,big=3.e37,third=1./3.,
+      parameter(errtol=.0025,tiny=1.5e-38,big=3.e37,third=1./3.,
      *          c1=1./24.,c2=.1,c3=3./44.,c4=1./14.)
       if(min(x,y,z).lt.0..or.min(x+y,x+z,y+z).lt.tiny.or.
      *   max(x,y,z).gt.big)pause 'invalid arguments in rf'
@@ -98,7 +97,7 @@ C                         -1/2      -1
 C               (1/2)(T+X)    (T+Y)  DT,
 C     WHERE X IS NONNEGATIVE AND Y IS POSITIVE.
       implicit double precision (a-h,o-z)
-      parameter(errtol=.04,tiny=1.69e-38,sqrtny=1.3e-19,big=3.e37,
+      parameter(errtol=.0012,tiny=1.69e-38,sqrtny=1.3e-19,big=3.e37,
      *          tnbg=tiny*big,comp1=2.236/sqrtny,comp2=tnbg*tnbg/25.,
      *          third=1./3.,c1=.3,c2=1./7.,c3=.375,c4=9./22.)
       if(x.lt.0..or.y.eq.0..or.(x+abs(y)).lt.tiny.or.(x+
@@ -132,7 +131,7 @@ C                 (3/2)(T+X)   (T+Y)   (T+Z)   DT,
 C     WHERE X,Y ARE NONNEGATIVE, AT MOST ONE OF THEM IS ZERO, AND Z IS
 C     POSITIVE.
       implicit double precision (a-h,o-z)
-      parameter(errtol=.05,tiny=1.e-25,big=4.5e21,c1=3./14.,c2=1./6.,
+      parameter(errtol=.0015,tiny=1.e-25,big=4.5e21,c1=3./14.,c2=1./6.,
      *          c3=9./22.,c4=3./26.,c5=.25*c3,c6=1.5*c4)
       if(min(x,y).lt.0..or.min(x+y,z).lt.tiny.or.max(x,y,z).gt.big)
      *   pause 'invalid arguments in rd'
@@ -171,13 +170,13 @@ C     RJ(X,Y,Z,P) = INTEGRAL FROM ZERO TO INFINITY OF
 C                             -1/2     -1/2     -1/2     -1
 C                   (3/2)(T+X)   (T+Y)   (T+Z)   (T+P)  DT,
 C     WHERE X,Y,Z ARE NONNEGATIVE, AT MOST ONE OF THEM IS ZERO, AND P
-C     IS POSITIVE.
+C     IS NOT ZERO. FOR NEGATIVE P IT IS THE CAUCHY PRINCIPAL VALUE.
       implicit double precision (a-h,o-z)
-      parameter(errtol=.05,tiny=2.5e-13,big=9.e11,c1=3./14.,c2=1./3.,
+      parameter(errtol=.0015,tiny=2.5e-13,big=9.e11,c1=3./14.,c2=1./3.,
      *          c3=3./22.,c4=3./26.,c5=.75*c3,c6=1.5*c4,c7=.5*c2,
      *          c8=c3+c3)
-      if(min(x,y,z).lt.0..or.min(x+y,x+z,y+z,p).lt.tiny.or.
-     *   max(x,y,z,p).gt.big)pause 'invalid arguments in rj'
+      if(min(x,y,z).lt.0..or.min(x+y,x+z,y+z,abs(p)).lt.tiny.or.
+     *   max(x,y,z,abs(p)).gt.big)pause 'invalid arguments in rj'
       sum=0.
       fac=1.
       if(p.gt.0.)then
@@ -199,13 +198,11 @@ C     IS POSITIVE.
 1     sqrtx=sqrt(xt)
       sqrty=sqrt(yt)
       sqrtz=sqrt(zt)
-      sqrtp=sqrt(pt)
-      dnm=sqrtp*(sqrtp+sqrtx)*(sqrtp+sqrty)*(sqrtp+sqrtz)
-      sum=sum+fac/dnm
-      fac=.25*fac
       alamb=sqrtx*(sqrty+sqrtz)+sqrty*sqrtz
       alpha=(pt*(sqrtx+sqrty+sqrtz)+sqrtx*sqrty*sqrtz)**2
       beta=pt*(pt+alamb)**2
+      sum=sum+fac*rc(alpha,beta)
+      fac=.25*fac
       xt=.25*(xt+alamb)
       yt=.25*(yt+alamb)
       zt=.25*(zt+alamb)

@@ -66,7 +66,7 @@ def generate_elliptic_integral_tests(num_tests=5000):
         x = np.random.lognormal(0, 1) + 1e-6
         y = np.random.lognormal(0, 1) + 1e-6
         z = np.random.lognormal(0, 1) + 1e-6
-        p = np.random.lognormal(0, 1) + 1e-6
+        p = (np.random.lognormal(0, 1) + 1e-6) * (1 if np.random.rand() > 0.5 else -1)  # Can be negative
         
         tests.append({
             'type': 'RJ', 
