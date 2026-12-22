@@ -233,12 +233,9 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
             double d_prev = prev_state.theta - (double)BH_PI_D*0.5;
             double d_curr = state.theta - (double)BH_PI_D*0.5;
             {
-                double eps = 1e-8;
-                bool sign_change = (d_prev > 0 && d_curr < 0) || (d_prev < 0 && d_curr > 0);
-                bool near_zero_transition = (fabs(d_prev) < eps && fabs(d_curr) >= eps) || (fabs(d_curr) < eps && fabs(d_prev) >= eps);
-                if ((sign_change || near_zero_transition) && orders < disk_max_orders) {
-                    double denom = fabs(d_prev) + fabs(d_curr) + 1e-30;
-                    double alpha = fabs(d_prev) / denom;
+                // The plane itself belongs to one side, so a step that ends on it is still a single crossing
+                if ((d_prev > 0) != (d_curr > 0) && orders < disk_max_orders) {
+                    double alpha = d_prev / (d_prev - d_curr);
                     double r_cross = prev_state.r + alpha * (state.r - prev_state.r);
                     if (r_cross >= rin && r_cross <= rout) {
                         GeodesicStateD cross = state;
@@ -299,12 +296,8 @@ __global__ void renderKernel(int width, int height, int y0, int tile_h, int spp,
             float d_prev = prev_state.theta - BH_PI*0.5f;
             float d_curr = state.theta - BH_PI*0.5f;
             {
-                float eps = 1e-4f;
-                bool sign_change = (d_prev > 0 && d_curr < 0) || (d_prev < 0 && d_curr > 0);
-                bool near_zero_transition = (fabsf(d_prev) < eps && fabsf(d_curr) >= eps) || (fabsf(d_curr) < eps && fabsf(d_prev) >= eps);
-                if ((sign_change || near_zero_transition) && orders < disk_max_orders) {
-                    float denom = fabsf(d_prev) + fabsf(d_curr) + 1e-20f;
-                    float alpha = fabsf(d_prev) / denom;
+                if ((d_prev > 0) != (d_curr > 0) && orders < disk_max_orders) {
+                    float alpha = d_prev / (d_prev - d_curr);
                     float r_cross = prev_state.r + alpha * (state.r - prev_state.r);
                     if (r_cross >= rin && r_cross <= rout) {
                         GeodesicState cross = state;

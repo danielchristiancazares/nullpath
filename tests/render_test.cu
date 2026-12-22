@@ -33,12 +33,12 @@ static int level(double x) { return (int)(255.0 * std::pow(std::fmin(std::fmax(x
 
 struct Seen {
     bool captured;     // the hole is behind this pixel
-    double disk;       // red brightness of the disk, 0 if it is not on the way
+    double disk;       // red brightness of the disk, summed over the crossings that count
     bool unsure;       // within a hair of an edge
 };
 
 // Follow the light of one pixel back from a camera at rest at polar angle theta, no spin
-static Seen follow(int x, int y, double theta) {
+static Seen follow(int x, int y, double theta, int orders) {
     const float2 j = jitter(x, y, 0);
     const double t = std::tan(FOV * BH_PI_D / 360.0);
     const double right = (2.0 * (x + 0.5 + j.x) / W - 1.0) * t * W / H, up = (1.0 - 2.0 * (y + 0.5 + j.y) / H) * t;
@@ -54,7 +54,7 @@ static Seen follow(int x, int y, double theta) {
 
     // The orbit crosses the disk's plane at this angle and every half turn after it
     double leg = out.z > 0.0 ? std::atan2(out.z, -across.z) : std::atan2(-out.z, across.z);
-    for (double phi = 0.0; s.disk == 0.0; leg = BH_PI_D) {
+    for (double phi = 0.0; orders > 0; leg = BH_PI_D) {
         const int n = (int)(leg / 0.005) + 1;
         const double h = leg / n;
         auto accel = [](double w) { return w * (3.0 * w - 1.0); };
@@ -71,24 +71,25 @@ static Seen follow(int x, int y, double theta) {
             // The photon travels toward the camera, and the disk circles toward +phi
             const double L = -b * (out.x * across.y - out.y * across.x);
             const double g = std::sqrt(1.0 - 3.0 / r) / (1.0 - L * std::pow(r, -1.5));
-            s.disk = 0.01 * GAIN * g * g * g / (r * r);
+            s.disk += 0.01 * GAIN * g * g * g / (r * r);
+            --orders;
         }
     }
     return s;
 }
 
-static int check_without_spin(const char* theta, const char* mode) {
-    const auto rgb = picture({"--theta", theta, "--mode", mode});
+static int check_without_spin(const char* theta, const char* orders, const char* mode) {
+    const auto rgb = picture({"--theta", theta, "--disk-max-orders", orders, "--mode", mode});
     int checked = 0, wrong = 0;
     for (int y = 0; y < H; ++y) {
         for (int x = 0; x < W; ++x) {
-            const Seen s = follow(x, y, std::atof(theta) * BH_PI_D / 180.0);
+            const Seen s = follow(x, y, std::atof(theta) * BH_PI_D / 180.0, std::atoi(orders));
             if (s.unsure || (!s.captured && s.disk == 0.0)) continue; // an edge, or the sky
             ++checked;
             wrong += std::abs(rgb[3 * (y * W + x)] - level(s.disk)) > 1;
         }
     }
-    std::printf("[picture] no spin, theta %s, %s: %d disk and shadow pixels, %d wrong\n", theta, mode, checked, wrong);
+    std::printf("[picture] no spin, theta %s, disk orders %s, %s: %d disk and shadow pixels, %d wrong\n", theta, orders, mode, checked, wrong);
     return wrong + (checked < 10000);
 }
 
@@ -119,8 +120,8 @@ static int check_with_spin(const char* spin, const char* rcam, const char* fov, 
 int main() {
     int wrong = 0;
     for (const char* mode : {"balanced", "accurate"}) {
-        wrong += check_without_spin("80", mode);
-        wrong += check_without_spin("130", mode);
+        wrong += check_without_spin("80", "1", mode);
+        wrong += check_without_spin("130", "3", mode);
         wrong += check_with_spin("0.9", "50", "14", mode);
         wrong += check_with_spin("-0.9", "50", "14", mode);
         wrong += check_with_spin("0.998", "0.9", "120", mode); // inside the ergosphere
