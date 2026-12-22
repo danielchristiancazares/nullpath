@@ -51,6 +51,7 @@ Notes
 - Deflection storage: `deflection_angles` stores total Δφ; `bending_angles` = Δφ − π for escaped rays (conventional lensing bend).
 - Units: geometric (G=c=1). Rs=2M, so r_ph=1.5 Rs and b_crit=(3√3/2)Rs.
 - Mass: the renderer works in units of M, and in those units every mass looks the same. `--mass` is accepted but does not change the picture.
+- Options: the renderer stops with an error at an option it does not know or a value it cannot read. A value follows after a space: `--spin 0.9`, not `--spin=0.9`.
 - Magenta pixels: rays the integrator could not follow to the end. The renderer prints how many there are; there should be none.
 - Camera frame: at rest outside the ergosphere. Inside it, and everywhere with `--mode accurate`, a camera without angular momentum (ZAMO), which the hole's spin drags along.
 

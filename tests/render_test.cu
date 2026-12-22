@@ -234,15 +234,22 @@ static int check_disk(const char* spin, const char* mode) {
     return !ok;
 }
 
-// No camera can stay at rest inside the horizon, which is at 1 Rs without spin and at 0.53 Rs at spin 0.998, or beyond a pole
+// No camera can stay at rest inside the horizon, which is at 1 Rs without spin and at 0.53 Rs at spin 0.998, or beyond a pole.
+// And a picture without the option that was misspelled is not the picture that was asked for.
 static int check_refusals() {
-    const struct { const char *rcam, *spin, *theta; bool possible; } cameras[] = {
-        {"0.6", "0", "90", false}, {"0.6", "0.998", "90", true}, {"50", "0", "200", false}, {"50", "0", "180", true}};
+    const struct { std::vector<const char*> options; bool possible; } cases[] = {
+        {{"--rcam", "0.6"}, false}, {{"--rcam", "0.6", "--spin", "0.998"}, true}, {{"--theta", "200"}, false}, {{"--theta", "180"}, true},
+        {{"--spin=0.9"}, false}, {{"--spn", "0.9"}, false}, {{"--spin", "0,9"}, false}, {{"--samples", "2.5"}, false}, {{"--spin"}, false},
+        {{"--mode", "acurate"}, false}, {{"--bg", "stars"}, false}, {{"--tonemap", "filmic"}, false},
+        {{"--mode", "Fast", "--bg", "point", "--tonemap", "reinhard", "--no-disk", "--check-invariants"}, true}};
     int wrong = 0;
-    for (const auto& c : cameras) {
-        const char* args[] = {"render", "--w", "8", "--h", "8", "--rcam", c.rcam, "--spin", c.spin, "--theta", c.theta, "--out", PICTURE};
-        const bool drawn = render_main(13, const_cast<char**>(args)) == 0;
-        std::printf("[picture] camera at %s Rs, spin %s, theta %s: %s\n", c.rcam, c.spin, c.theta, drawn ? "drawn" : "refused");
+    for (const auto& c : cases) {
+        std::vector<const char*> args = {"render", "--w", "8", "--h", "8", "--out", PICTURE};
+        args.insert(args.end(), c.options.begin(), c.options.end());
+        const bool drawn = render_main((int)args.size(), const_cast<char**>(args.data())) == 0;
+        std::printf("[picture]");
+        for (const char* option : c.options) std::printf(" %s", option);
+        std::printf(": %s\n", drawn ? "drawn" : "refused");
         wrong += drawn != c.possible;
     }
     return wrong;

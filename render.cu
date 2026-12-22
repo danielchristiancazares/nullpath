@@ -392,12 +392,16 @@ static bool validate_out_pattern(const char* pat) {
     return count == 1;
 }
 
-static void parse_args(int argc, char** argv, RenderParams& p) {
+// Stops at the first option it does not understand. Drawing the picture without it would be a wrong answer.
+static bool parse_args(int argc, char** argv, RenderParams& p) {
     for (int i = 1; i < argc; ++i) {
         std::string a(argv[i]);
-        auto nextf = [&](float& ref){ if (i+1 < argc) ref = strtof(argv[++i], nullptr); };
-        auto nexti = [&](int& ref){ if (i+1 < argc) ref = atoi(argv[++i]); };
-        auto nexts = [&](const char*& ref){ if (i+1 < argc) ref = argv[++i]; };
+        const char* value = i+1 < argc ? argv[i+1] : "";
+        char* end = nullptr;
+        bool ok = i+1 < argc;
+        auto nextf = [&](float& ref){ ref = strtof(value, &end); ok = end != value && !*end && std::isfinite(ref); ++i; };
+        auto nexti = [&](int& ref){ ref = (int)strtol(value, &end, 10); ok = end != value && !*end; ++i; };
+        auto nexts = [&](const char*& ref){ ref = value; ++i; };
         if (a == "--w" || a == "-w") nexti(p.width);
         else if (a == "--h" || a == "-h") nexti(p.height);
         else if (a == "--fov" ) nextf(p.fov_y_deg);
@@ -409,28 +413,37 @@ static void parse_args(int argc, char** argv, RenderParams& p) {
         else if (a == "--spp-total") nexti(p.spp_total);
         else if (a == "--checkpoint-every") nexti(p.checkpoint_every);
         else if (a == "--spin") nextf(p.spin); // a/M
-        else if (a == "--check-invariants") p.check_invariants = 1;
+        else if (a == "--check-invariants") { p.check_invariants = 1; ok = true; }
         else if (a == "--tile" ) nexti(p.tile_h);
         else if (a == "--frames") nexti(p.frames);
         else if (a == "--turns") nextf(p.turns);
         else if (a == "--phi0") nextf(p.phi0_deg);
         else if (a == "--outpat") nexts(p.out_pat);
-        else if (a == "--mode" && i+1 < argc) p.mode = argv[++i];
+        else if (a == "--mode") nexts(p.mode);
         else if (a == "--exposure") nextf(p.exposure_ev);
         else if (a == "--gamma") nextf(p.gamma);
-        else if (a == "--tonemap" && i+1 < argc) p.tonemap = argv[++i];
-        else if (a == "--bg" && i+1 < argc) p.bg = argv[++i];
+        else if (a == "--tonemap") nexts(p.tonemap);
+        else if (a == "--bg") nexts(p.bg);
         else if (a == "--bg-sigma") nextf(p.bg_sigma_deg);
         else if (a == "--bg-bright") nextf(p.bg_brightness);
-        else if (a == "--no-disk") p.disk_on = 0;
+        else if (a == "--no-disk") { p.disk_on = 0; ok = true; }
         else if (a == "--disk-gain") nextf(p.disk_gain);
         else if (a == "--disk-max-orders") nexti(p.disk_max_orders);
+        else {
+            std::fprintf(stderr, "Unknown option %s. A value follows after a space, as in --spin 0.9.\n", a.c_str());
+            return false;
+        }
+        if (!ok) {
+            std::fprintf(stderr, "Missing or unreadable value for %s.\n", a.c_str());
+            return false;
+        }
     }
+    return true;
 }
 
 int main(int argc, char** argv) {
     RenderParams params;
-    parse_args(argc, argv, params);
+    if (!parse_args(argc, argv, params)) return 1;
 
     if (params.width <= 0 || params.height <= 0) {
         std::fprintf(stderr, "Invalid image dimensions.\n");
@@ -477,9 +490,22 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    // Derive modes early so allocations match invariant tracking.
     auto tolower_str = [](std::string s){ for (auto& c: s) c = (char)tolower(c); return s; };
-    std::string mode = tolower_str(params.mode ? std::string(params.mode) : std::string("balanced"));
+    const std::string mode = tolower_str(params.mode), tonemap_s = tolower_str(params.tonemap), bg_s = tolower_str(params.bg);
+    if (mode != "fast" && mode != "balanced" && mode != "accurate") {
+        std::fprintf(stderr, "Unknown mode %s; expected fast, balanced or accurate.\n", params.mode);
+        return 1;
+    }
+    if (tonemap_s != "none" && tonemap_s != "reinhard") {
+        std::fprintf(stderr, "Unknown tone mapping %s; expected none or reinhard.\n", params.tonemap);
+        return 1;
+    }
+    if (bg_s != "gradient" && bg_s != "point") {
+        std::fprintf(stderr, "Unknown background %s; expected gradient or point.\n", params.bg);
+        return 1;
+    }
+
+    // Derive modes early so allocations match invariant tracking.
     int integrator_mode_host = 0; // 0=fixed, 1=adaptive
     int camera_mode_host = 0;     // 0=static,1=ZAMO
     if (mode == "accurate") { integrator_mode_host = 1; camera_mode_host = 1; params.check_invariants = 1; }
@@ -523,13 +549,11 @@ int main(int argc, char** argv) {
     if (blockSize <= 0) blockSize = 256;
 
     // Tone mapping / gamma / exposure parameters
-    std::string tonemap_s = tolower_str(params.tonemap ? std::string(params.tonemap) : std::string("none"));
     int tonemap_mode_host = (tonemap_s == "reinhard") ? 1 : 0;
     float exposure_scale_host = powf(2.0f, params.exposure_ev);
     float gamma_host = (params.gamma <= 0.0f ? 1.0f : params.gamma);
 
     // Background mode
-    std::string bg_s = tolower_str(params.bg ? std::string(params.bg) : std::string("gradient"));
     int bg_mode_host = (bg_s == "point") ? 1 : 0; // 0=gradient,1=point-source
     float bg_sigma_rad_host = params.bg_sigma_deg * PI_F / 180.0f;
     float bg_peak_host = params.bg_brightness;
