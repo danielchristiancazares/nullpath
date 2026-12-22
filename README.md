@@ -25,7 +25,6 @@ Precomputation took 1234 ms
 Results for mass 10.00 solar masses:
 Escaped rays: ... (...%)
 Captured rays: ... (...%)
-Photon sphere: ... (...%)
 ```
 
 GeoKerr note

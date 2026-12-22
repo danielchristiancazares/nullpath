@@ -136,7 +136,7 @@ int main() {
     bool ok_r = r_rel_err <= 0.03f;   // 3% tolerance
 
     std::printf("[check] b_crit est=%.6f (%.6f M), theory=%.6f (%.6f M), rel_err=%.3f\n",
-                bcrit_est, bcrit_est / mass, bcrit_theory, bh_bcrit_from_M(mass), b_rel_err);
+                bcrit_est, bcrit_est / mass, bcrit_theory, bcrit_theory / mass, b_rel_err);
     std::printf("[check] r_min@b_crit kernel≈%.6f, cubic(b_est)=%.6f, cubic(b_theory)=%.6f, theory=%.6f, rel_err=%.3f\n",
                 refined_rmin, rmin_pred, rmin_theory_from_bcrit, r_ph_theory, r_rel_err);
 

@@ -296,8 +296,8 @@ enum class RayStatus : int {
     /**
      * @brief Ray escaped to infinity.
      *
-     * The ray reached a large radius (r > r_start) with outgoing momentum
-     * (p_r > 0), indicating it will continue to infinity.
+     * A photon arriving from infinity escapes when b^2 > 27 M^2: it turns
+     * back outside the photon sphere and returns to infinity.
      */
     Escaped = 0,
 

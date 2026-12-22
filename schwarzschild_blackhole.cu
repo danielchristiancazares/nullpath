@@ -47,7 +47,7 @@ GeodesicLookupTable* precomputeGeodesics(float mass, int num_rays) {
     // Reference values for comparison and GeoKerr alignment
     const float Rs = SCHWARZSCHILD_MULTIPLIER * mass;
     const float bcrit_Rs = bh_bcrit_from_Rs(Rs);
-    const float bcrit_M  = bh_bcrit_from_M(mass);
+    const float bcrit_M  = bcrit_Rs / mass; // in units of M
     printf("[ref] r_ph = %.6f (%.3f Rs), b_crit = %.6f (%.6f M)\n",
            bh_r_ph(Rs), BH_PHOTON_SPHERE_MULTIPLIER, bcrit_Rs, bcrit_M);
     

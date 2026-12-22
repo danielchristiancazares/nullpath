@@ -202,7 +202,7 @@ Tolerances are controlled by `BH_RK_REL_TOL` (1e-10) and `BH_RK_ABS_TOL` (1e-12)
 ### Termination Conditions
 
 Integration stops when:
-- Ray escapes: r > r_start and p_r > 0 (outgoing at large radius)
+- Ray escapes: r > r_far, where `render.cu` sets r_far = r_cam + 10 Rs
 - Ray captured: r <= Rs + epsilon (crosses event horizon)
 - Theta bounds violated: theta <= 0 or theta >= pi (numerical instability at poles)
 - Step limit reached: MAX_INTEGRATION_STEPS exceeded
