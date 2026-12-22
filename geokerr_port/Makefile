@@ -53,8 +53,8 @@ fortran: $(BUILD_DIR) $(BUILD_DIR)/elliptic_batch $(BUILD_DIR)/geodesic_batch
 $(BUILD_DIR)/elliptic_batch: $(REF_DIR)/geokerr_batch.f
 	cd $(REF_DIR) && $(FC) $(FFLAGS) -o "../$(BUILD_DIR)/elliptic_batch" geokerr_batch.f
 
-$(BUILD_DIR)/geodesic_batch: $(REF_DIR)/geodesic_batch.f  
-	cd $(REF_DIR) && $(FC) $(FFLAGS) -o "../$(BUILD_DIR)/geodesic_batch" geodesic_batch.f
+$(BUILD_DIR)/geodesic_batch: $(REF_DIR)/geodesic_batch.f $(REF_DIR)/geokerr_original.f
+	$(FC) $(FFLAGS) -o $@ $^
 
 # FORTRAN shared library (ISO_C_BINDING API)
 ref-lib: $(REFLIB)
@@ -82,8 +82,8 @@ $(BUILD_DIR)/geokerr_validation: $(CUDA_DIR)/geokerr_validation.cu $(CUDA_DIR)/g
 $(BUILD_DIR)/geokerr_improved: $(CUDA_DIR)/geokerr_improved.cu
 	$(NVCC) $(NVFLAGS) -DTEST_IMPROVED -o $@ $< $(NVLIBS)
 
-$(BUILD_DIR)/geokerr_final_validation: $(CUDA_DIR)/geokerr_final_validation.cu $(CUDA_DIR)/geokerr_improved.cu
-	$(NVCC) $(NVFLAGS) -o $@ $^ $(NVLIBS)
+$(BUILD_DIR)/geokerr_final_validation: $(CUDA_DIR)/geokerr_validation.cu $(CUDA_DIR)/geokerr_improved.cu
+	$(NVCC) $(NVFLAGS) -DSOLVER=geokerr_improved_batch -o $@ $^ $(NVLIBS)
 
 $(BUILD_DIR)/blackhole_raytracer: $(CUDA_DIR)/blackhole_raytracer.cu $(CUDA_DIR)/geokerr_improved.cu
 	$(NVCC) $(NVFLAGS) -o $@ $^ $(NVLIBS)

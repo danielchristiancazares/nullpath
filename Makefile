@@ -26,6 +26,7 @@ TEST_DERIVS := $(BIN)/bh_kerr_derivs
 TEST_EXACT := $(BIN)/schwarzschild_exact_test
 TEST_CAPTURE := $(BIN)/bh_kerr_capture
 TEST_SKY := $(BIN)/bh_kerr_sky
+TEST_GEOKERR := $(BIN)/bh_kerr_geokerr
 TEST_PICTURE := $(BIN)/render_test
 TEST_PICTURE32 := $(BIN)/render_test32
 RENDER := $(BIN)/render
@@ -36,6 +37,7 @@ TEST_DERIVS_EXE := $(TEST_DERIVS)$(EXEEXT)
 TEST_EXACT_EXE := $(TEST_EXACT)$(EXEEXT)
 TEST_CAPTURE_EXE := $(TEST_CAPTURE)$(EXEEXT)
 TEST_SKY_EXE := $(TEST_SKY)$(EXEEXT)
+TEST_GEOKERR_EXE := $(TEST_GEOKERR)$(EXEEXT)
 TEST_PICTURE_EXE := $(TEST_PICTURE)$(EXEEXT)
 TEST_PICTURE32_EXE := $(TEST_PICTURE32)$(EXEEXT)
 RENDER_EXE := $(RENDER)$(EXEEXT)
@@ -122,6 +124,18 @@ ifeq ($(OS),Windows_NT)
 	@pwsh -NoProfile -Command "& '$(TEST_SKY_EXE)'"
 else
 	./$(TEST_SKY_EXE)
+endif
+
+# Shadow and sky against the original GeoKerr, whose answers are in geokerr_port/validation/test_data (host-only)
+.PHONY: test-geokerr run-geokerr
+test-geokerr: $(BIN)
+	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude tests/test_geokerr.cu -o $(TEST_GEOKERR)
+
+run-geokerr: test-geokerr
+ifeq ($(OS),Windows_NT)
+	@pwsh -NoProfile -Command "& '$(TEST_GEOKERR_EXE)'"
+else
+	./$(TEST_GEOKERR_EXE)
 endif
 
 # Rendered pictures against what an upright camera must see, with rays in FP64 and in FP32

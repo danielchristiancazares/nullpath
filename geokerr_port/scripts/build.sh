@@ -11,13 +11,13 @@ echo "==============================="
 # Check for FORTRAN compiler
 if command -v gfortran >/dev/null 2>&1; then
     FC=gfortran
-    FFLAGS="-O3 -fdefault-real-8 -fdefault-double-8"
+    FFLAGS="-O3 -fdefault-real-8 -fdefault-double-8 -ffixed-line-length-132"
 elif command -v f77 >/dev/null 2>&1; then
     FC=f77
-    FFLAGS="-O3"
+    FFLAGS="-O3 -ffixed-line-length-132"
 elif command -v ifort >/dev/null 2>&1; then
     FC=ifort
-    FFLAGS="-O3 -r8"
+    FFLAGS="-O3 -r8 -extend-source 132"
 else
     echo "Error: No FORTRAN compiler found (gfortran, f77, or ifort required)"
     exit 1
@@ -39,9 +39,9 @@ cd reference
 $FC $FFLAGS -o "../$BUILD_DIR/elliptic_batch" geokerr_batch.f
 echo "✓ elliptic_batch executable created"
 
-# Build geodesic batch tester (placeholder - needs full geokerr integration)
+# Build the program that asks the original GeoKerr where photons came from
 echo "Building geodesic batch tester..."
-$FC $FFLAGS -o "../$BUILD_DIR/geodesic_batch" geodesic_batch.f
+$FC $FFLAGS -o "../$BUILD_DIR/geodesic_batch" geodesic_batch.f geokerr_original.f
 echo "✓ geodesic_batch executable created"
 
 # Make executables runnable
@@ -55,6 +55,6 @@ ls -la "../$BUILD_DIR/"
 
 echo ""
 echo "Next steps:"
-echo "1. cd validation && ../build/elliptic_batch"
-echo "2. cd validation && ../build/geodesic_batch" 
-echo "3. Compare outputs with CUDA implementation"
+echo "1. cd validation/test_data && ../../build/elliptic_batch"
+echo "2. cd validation/test_data && ../../build/geodesic_batch"
+echo "3. Compare elliptic_outputs.dat and geodesic_outputs.dat with the reference files there"

@@ -1,6 +1,6 @@
 # NullPath — CUDA/C++ Null‑Geodesic Tracer and Renderer
 
-NullPath is a CUDA/C++ prototype that integrates photon paths (null geodesics) in curved spacetime and renders black‑hole imagery. It includes an RK4 integrator, precomputed deflection/bending tables, a thin‑disk renderer with progressive accumulation, and tests. Black holes without spin (Schwarzschild) and with spin (Kerr) are both checked against proven values.
+NullPath is a CUDA/C++ prototype that integrates photon paths (null geodesics) in curved spacetime and renders black‑hole imagery. It includes an RK4 integrator, precomputed deflection/bending tables, a thin‑disk renderer with progressive accumulation, and tests. Black holes without spin (Schwarzschild) and with spin (Kerr) are both checked against proven values, and against the original GeoKerr code.
 
 ## Quickstart
 - Build renderer: `make render-fast`
@@ -9,7 +9,7 @@ NullPath is a CUDA/C++ prototype that integrates photon paths (null geodesics) i
 - Tone mapping (recommended): `./bin/render --tonemap reinhard --gamma 2.2 --exposure 0.7 --out frame_tm.ppm`
  - Einstein ring demo (point source at infinity):
    `./bin/render --bg point --bg-sigma 0.3 --bg-bright 6 --no-disk --theta 80 --fov 55 --tonemap reinhard --gamma 2.2 --exposure 0.7 --out ring_demo.ppm`
-- Tests: `make quick-test run-exact run-derivs run-capture run-sky run-picture` (`quick-test` honors `BH_NUM_RAYS`)
+- Tests: `make quick-test run-exact run-derivs run-capture run-sky run-geokerr run-picture` (`quick-test` honors `BH_NUM_RAYS`)
 - Build app: `make app`
 - Run demo: `./bin/nullpath`
 
@@ -28,6 +28,7 @@ Captured rays: ... (...%)
 ```
 
 GeoKerr note
+- `make run-geokerr` compares the shadow and the sky with the original GeoKerr (Dexter & Agol 2009) for 384 photons around holes with spin 0 to 0.99. All have the same fate, and the points of the sky agree to 3e-8 rad.
 - Impact parameter conventions sometimes differ. NullPath uses `b = L/E` with lengths in geometric units. For Schwarzschild (mass `M`, Schwarzschild radius `Rs=2M`):
   - Critical impact parameter: `b_crit = 3√3 M = (3√3/2) Rs`.
   - Photon sphere: `r_ph = 3M = 1.5 Rs`.
