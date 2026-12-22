@@ -4,8 +4,8 @@
 // arithmetic. Every photon is also followed around holes of other masses, with other energies and from another azimuth:
 // that may only turn the answer about the axis.
 //
-// The sky is stretched without limit toward the edge of the shadow. There, the error that a change of 1e-8 in the photon's
-// constants of motion would make is allowed; elsewhere the point must be right to 1e-8 rad (0.002 arcseconds).
+// The sky is stretched without limit toward the edge of the shadow. There, the error that a change of 1e-9 in the photon's
+// constants of motion would make is allowed; elsewhere the point must be right to 1e-9 rad (0.0002 arcseconds).
 
 #include <cmath>
 #include <cstdio>
@@ -31,7 +31,7 @@ int main() {
                 const bool found = kerr_photon_origin(M, M * g.a, at, sky);
                 const double error = std::hypot(sky[0] - want[0], sky[1] - want[1], sky[2] - want[2]);
                 ++checks;
-                wrong += !found || !(error * g.gap < 1e-8);
+                wrong += !found || !(error * g.gap < 1e-9);
                 if (g.gap == 1.0) worst = std::fmax(worst, error);
             }
         }

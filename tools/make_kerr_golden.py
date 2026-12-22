@@ -19,7 +19,7 @@ from pathlib import Path
 
 from flint import acb, acb_poly, arb, ctx
 
-ctx.prec = 160
+ctx.prec = 200
 
 
 def integral(f, a, b):
@@ -113,7 +113,7 @@ for a in (0.5, 0.9, 0.998, -0.9):
         ("never crosses the equator", a, 20.0, 0.1, 0.0005, 0.2, -1, 1),
         ("far away", a, 1e6, 1.5, 30.0, 40.0, 1, 1),
     ]
-for a, radius, theta in ((0.9, 2.0, 1.4), (0.9, 2.5, 1.0), (0.9, 3.4, 1.4), (-0.998, 2.8, 2.0), (0.998, 1.5, 1.5)):
+for a, radius, theta in ((0.9, 2.0, 1.4), (0.9, 2.5, 1.0), (0.9, 3.4, 1.4), (-0.998, 2.8, 2.0), (0.998, 1.5, 1.5), (0.998, 1.13, 1.5)):
     for gap in (1e-2, 1e-4, 1e-6):
         ROWS.append(("close to the edge of the shadow", a, 100.0, theta, *edge(a, radius, theta, gap), 1, gap))
 ROWS.append(("inside the ergosphere", 0.998, 1.8, pi / 2, 1.0, 3.0, -1, 1))

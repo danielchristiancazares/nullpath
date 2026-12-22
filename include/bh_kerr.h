@@ -1148,21 +1148,23 @@ __device__ __host__ inline bool kerr_photon_origin(double M, double a, const Geo
     };
     auto drag = [&](double w) { return a * w * (2.0 * M * E - a * L * w) / (1.0 - 2.0 * M * w + a * a * w * w); };
 
-    // Fourth-order Runge-Kutta-Nystrom, 0.02 rad of orbit at a time
+    // Nystrom's fifth-order formula, 0.02 rad of orbit at a time
     const double h_max = 0.02 / sqrt(K + 3.0 * A * A + 2.0 * fabs(B) * E);
     for (int i = 0; i < 10000; ++i) {
         const bool last = v[0] < 0.0 && x[0] < -v[0] * h_max;
         const double h = last ? -x[0] / v[0] : h_max;
-        double f1[4], f2[4], f3[4], mid[4], end[4];
+        double f1[4], f2[4], f3[4], f4[4], x2[4], x3[4], x4[4];
         force(x, f1);
-        for (int j = 0; j < 4; ++j) mid[j] = x[j] + h * (0.5 * v[j] + 0.125 * h * f1[j]);
-        force(mid, f2);
-        for (int j = 0; j < 4; ++j) end[j] = x[j] + h * (v[j] + 0.5 * h * f2[j]);
-        force(end, f3);
-        turn -= h / 6.0 * (drag(x[0]) + 4.0 * drag(mid[0]) + drag(end[0]));
+        for (int j = 0; j < 4; ++j) x2[j] = x[j] + h / 5.0 * (v[j] + h / 10.0 * f1[j]);
+        force(x2, f2);
+        for (int j = 0; j < 4; ++j) x3[j] = x[j] + h / 3.0 * (2.0 * v[j] + h / 9.0 * (7.0 * f2[j] - f1[j]));
+        force(x3, f3);
+        for (int j = 0; j < 4; ++j) x4[j] = x[j] + h * (v[j] + h / 70.0 * (21.0 * f1[j] - 4.0 * f2[j] + 18.0 * f3[j]));
+        force(x4, f4);
+        turn -= h / 336.0 * (14.0 * drag(x[0]) + 125.0 * drag(x2[0]) + 162.0 * drag(x3[0]) + 35.0 * drag(x4[0]));
         for (int j = 0; j < 4; ++j) {
-            x[j] += h * (v[j] + h / 6.0 * (f1[j] + 2.0 * f2[j]));
-            v[j] += h / 6.0 * (f1[j] + 4.0 * f2[j] + f3[j]);
+            x[j] += h * (v[j] + h / 168.0 * (7.0 * f1[j] + 50.0 * f2[j] + 27.0 * f3[j]));
+            v[j] += h / 336.0 * (14.0 * f1[j] + 125.0 * f2[j] + 162.0 * f3[j] + 35.0 * f4[j]);
         }
         if (M * x[0] > 1.0) return false; // inside the horizon
         if (last) {

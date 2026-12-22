@@ -212,7 +212,7 @@ A ray stopped before that, at the horizon, at a pole or by `MAX_INTEGRATION_STEP
 
 ### The Sky
 
-A ray that met neither the disk nor the hole came from the sky. `kerr_photon_origin()` follows it from the camera with Carter's separated equations, written for w = 1/r and the unit vector from the hole to the photon. In these variables infinity is the ordinary point w = 0, so there is no outer radius to choose, and the spin axis is not special. A fixed Runge-Kutta-Nystrom step of 0.02 rad finds the point to 1e-8 rad. The error grows only right at the edge of the shadow, where the sky itself is stretched without limit.
+A ray that met neither the disk nor the hole came from the sky. `kerr_photon_origin()` follows it from the camera with Carter's separated equations, written for w = 1/r and the unit vector from the hole to the photon. In these variables infinity is the ordinary point w = 0, so there is no outer radius to choose, and the spin axis is not special. Nystrom's fifth-order formula with a fixed step of 0.02 rad finds the point to 1e-9 rad. The error grows only right at the edge of the shadow, where the sky itself is stretched without limit.
 
 The `gradient` sky runs from north to south, with a bright band in the plane of the disk. The `point` sky is one star straight behind the hole for a camera at azimuth 0. It stays put when the camera moves (`--phi0`, `--turns`), so its Einstein ring opens and closes.
 
