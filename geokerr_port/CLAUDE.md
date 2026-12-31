@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is an unfinished CUDA port of the GeoKerr FORTRAN code for semi-analytic Kerr geodesic computation. The Carlson elliptic integrals are right, the geodesic solvers are not: see the status in `README.md`. NullPath's renderer uses nothing from the port.
+This is an unfinished CUDA port of the GeoKerr FORTRAN code for semi-analytic Kerr geodesic computation. See `README.md` for the scope of each numerical test and the limits of the stream sampler. NullPath's renderer uses nothing from the port.
 
 ## Build Commands
 
@@ -26,12 +26,12 @@ make validate            # Run CUDA Carlson validation tests
 ### Validation and Testing
 ```bash
 ./scripts/run_validation.sh    # Ask the original GeoKerr again, check NullPath and the elliptic integrals
-make test                      # Same as make validate
+make test                      # Check elliptic integrals, endpoints and numerical trajectories
 ```
 
 ### Key Executables (built in `build/` directory)
 - `carlson_validator` - Validates CUDA Carlson elliptic integral implementation
-- `geokerr_validation`, `geokerr_final_validation`, `geokerr_compare` - Compare the three CUDA geodesic solvers with GeoKerr's answers. All fail, because the solvers are unfinished
+- `geokerr_validation`, `geokerr_final_validation`, `geokerr_compare` - Compare the three CUDA geodesic solvers with GeoKerr's answers. The first two check initially inward rays and the third checks final latitudes
 - `blackhole_raytracer` - Outline of a ray tracer that calls no solver
 - `elliptic_batch`/`geodesic_batch` - FORTRAN reference implementations
 
@@ -46,7 +46,7 @@ make test                      # Same as make validate
 **CUDA Implementation (`cuda/`)**
 - `carlson_elliptic.cu` - Carlson elliptic integrals (RF, RC, RD, RJ)
 - `carlson_combined.cu` - Combined validator for elliptic integrals
-- `geokerr_cuda.cu`, `geokerr_improved.cu`, `geokerr_complete.cu` - Unfinished geodesic solvers
+- `geokerr_cuda.cu`, `geokerr_improved.cu`, `geokerr_complete.cu` - Numerical geodesic solvers and a latitude endpoint solver
 - `blackhole_raytracer.cu` - Outline of a ray tracer that calls no solver
 
 **Validation Infrastructure (`validation/`)**

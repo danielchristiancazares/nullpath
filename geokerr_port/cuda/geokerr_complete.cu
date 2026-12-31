@@ -1,325 +1,262 @@
 /*
- * COMPLETE GEOKERR SEMI-ANALYTIC IMPLEMENTATION
- * 
- * Full port of the original GEOKERR algorithm with proper Mino time
- * parameterization. Implements GEOR, GEOMU, and GEOPHITIME subroutines
- * from Dexter & Agol (2009).
- * 
- * Key components:
- * - Orbit classification system (NCASE 1-8)
- * - Radial geodesic solver (GEOR)
- * - Polar angle geodesic solver (GEOMU) 
- * - Mino time computation (GEOPHITIME) λ = λ_u + t_μ
- * - Semi-analytic elliptic integral evaluation
+ * Endpoint latitude and Mino time in Kerr spacetime (M = E = 1).
+ * See GEOMU and ELLQUARTICREAL in the original GeoKerr, Dexter & Agol (2009).
+ * Stream samples use the signed equations of motion at fixed affine times.
  */
-
 #include <cuda_runtime.h>
 #include <device_launch_parameters.h>
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
+#include "geokerr_affine.cuh"
 
-// Declare Carlson elliptic integral functions (defined in carlson_elliptic.cu)
 extern __device__ double carlson_rf(double x, double y, double z);
-extern __device__ double carlson_rc(double x, double y);
-extern __device__ double carlson_rd(double x, double y, double z);
-extern __device__ double carlson_rj(double x, double y, double z, double p);
 
-/*
- * Complete geodesic state for semi-analytic computation
- */
-struct GeokerrState {
-    // Input parameters
-    double u0, uf;          // Initial and final inverse radius
-    double mu0, muf;        // Initial and final cos(theta)
-    double a, l, l2, q2;    // Kerr parameters
-    int su, sm;             // Initial velocities du/dλ, dμ/dλ
-    
-    // Computed parameters
-    int ncase;              // Orbit classification (1-8)
-    int tpm, tpr;           // Turning points (μ and u)
-    double h1;              // h1 parameter for ncase=6
-    double u1, u2, u3, u4;  // Roots of radial potential U(u)
-    
-    // Integrals and elliptic function values
-    double iu, iu0;         // Radial integrals
-    double i1mu, i2mu, i3mu; // Polar angle integrals
-    double rffu0, rffu1;    // RF values for radial motion
-    double rffmu1, rffmu2, rffmu3; // RF values for polar motion
-    
-    // Final results
-    double lambda;          // Mino time parameter
-    double lambdau;         // Radial contribution to λ
-    double tmu;             // Polar angle contribution to λ
-    double phiu, phimu;     // Azimuthal coordinate evolution
-    double tu;              // Time coordinate evolution
-    
-    bool valid;             // Computation succeeded
+namespace {
+
+// Positive values are the NCASE labels in GeoKerr Table 1. Never fall back to
+// a guessed orbit when the requested path or a turning point is unresolved.
+enum class Orbit : int {
+    Forbidden = 0, MissingTurn = -1, Critical = -2, PolarLimit = -3, IntegrationLimit = -4,
+    OuterCubic = 1, InnerCubic = 2, ComplexCubic = 3, Radial = 4,
+    MixedQuartic = 5, ComplexQuartic = 6, OuterQuartic = 7, InnerQuartic = 8
 };
 
-/*
- * Orbit classification based on geodesic constants
- * Implements the NCASE logic from original GEOKERR
- */
-__device__ int classify_orbit(double a, double l, double q2, double u0, 
-                             double& u1, double& u2, double& u3, double& u4) {
-    double cc = a*a - q2 - l*l;
-    double dd = 2.0 * ((a - l)*(a - l) + q2);
-    double ee = -a*a * q2;
-    double one = 1.0;
-    double uplus = one / (one + sqrt(one - a*a));
-    
-    // Check if cubic or quartic
-    if (fabs(ee) < 1e-14 && fabs(dd) > 1e-14) {
-        // Cubic case
-        double qq = cc*cc / (dd*dd) / 9.0;
-        double rr = (2.0*cc*cc*cc/(dd*dd*dd) + 27.0/dd) / 54.0;
-        double dis = rr*rr - qq*qq*qq;
-        
-        if (dis < -1e-16) {
-            // Three real roots
-            double theta = acos(rr / pow(qq, 1.5));
-            u1 = -2.0*sqrt(qq)*cos(theta/3.0) - cc/dd/3.0;
-            u2 = -2.0*sqrt(qq)*cos((theta - 2.0*M_PI)/3.0) - cc/dd/3.0;
-            u3 = -2.0*sqrt(qq)*cos((theta + 2.0*M_PI)/3.0) - cc/dd/3.0;
-            u4 = 0.0;
-            
-            if (u0 <= u2) return 1;
-            if (u0 >= u3) return 2;
-        } else {
-            // One real root
-            return 3;
+struct RadialPath {
+    Orbit orbit;
+    double mino_time;
+};
+
+using geokerr_motion::Wide;
+
+struct RadialPotential {
+    // U(u) = (du/dtau)^2 = 1 + c u^2 + d u^3 + e u^4, u = 1/r.
+    Wide c, d, e;
+
+    __device__ RadialPotential(Wide a, Wide l, Wide q)
+        : c(a*a - q - l*l), d(2.0 * ((a-l)*(a-l) + q)), e(-a*a*q) {}
+
+    __device__ double operator()(double u) const {
+        return fma(u * u, fma(u, fma(u, e.high, d.high), c.high), 1.0);
+    }
+
+    // Close to a double root, rounding a coefficient to binary64 before
+    // evaluating U changes both the time near the minimum and the root gap.
+    __device__ Wide value(Wide u) const {
+        return 1.0 + u*u*(c + u*(d + u*e));
+    }
+
+    __device__ Wide refine(double estimate) const {
+        Wide u = estimate;
+        for (int i = 0; i < 2; ++i) {
+            const Wide slope = u*(2.0*c + u*(3.0*d + 4.0*e*u));
+            u = u - value(u)/slope;
         }
-    } else if (fabs(ee) < 1e-14 && fabs(dd) < 1e-14) {
-        // Special case q2=0, l=a
-        return 4;
+        return u;
+    }
+
+    // The caller brackets one simple zero between stationary points.
+    __device__ double root(double lo, double hi) const {
+        const double left = (*this)(lo);
+        for (int i = 0; i < 64; ++i) {
+            const double u = 0.5 * (lo + hi);
+            const double value = (*this)(u);
+            if (value == 0.0 || lo == u || hi == u) return u;
+            if (signbit(value) == signbit(left)) lo = u;
+            else hi = u;
+        }
+        return 0.5 * (lo + hi);
+    }
+
+    template<class Integrand>
+    __device__ static double quadrature(double lo, double hi, Integrand integrand) {
+        const double nodes[4] = {0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975362};
+        const double weights[4] = {0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763};
+        double previous = 0.0;
+        for (int panels = 1; panels <= 256; panels *= 2) {
+            const double half_width = (hi - lo) / (2 * panels);
+            double sum = 0.0;
+            for (int i = 0; i < panels; ++i) {
+                const double center = lo + (2 * i + 1) * half_width;
+                for (int j = 0; j < 4; ++j) {
+                    const double dx = nodes[j] * half_width;
+                    sum += weights[j] * (integrand(center - dx) + integrand(center + dx));
+                }
+            }
+            const double estimate = half_width * sum;
+            if (panels > 1 && fabs(estimate - previous) <= 1e-13 * estimate) return estimate;
+            previous = estimate;
+        }
+        return NAN;
+    }
+
+    __device__ double direct_time(double lo, double hi, double minimum, double barrier) const {
+        if (barrier >= 0.1) {
+            return quadrature(lo, hi, [&](double u) { return rsqrt((*this)(u)); });
+        }
+        // U(b+x) = U(b) + x^2 (k + j x + e x^2) at its minimum b.
+        // x = sqrt(U(b)/k) sinh(y) resolves a narrow peak in 1/sqrt(U)
+        // without subtracting nearly equal numbers at every quadrature node.
+        const double k = c.high + minimum*(3*d.high + 6*e.high*minimum);
+        const double j = d.high + 4*e.high*minimum;
+        const double width = sqrt(barrier/k);
+        return quadrature(asinh((lo-minimum)/width), asinh((hi-minimum)/width), [&](double y) {
+            const double x = width*sinh(y);
+            return sqrt((width*width + x*x) / (barrier + x*x*(k + x*(j + e.high*x))));
+        });
+    }
+
+    __device__ RadialPath trace(double u0, double uf, int su, double horizon) const {
+        const double lo = fmin(u0, uf), hi = fmax(u0, uf);
+        const double distance = su * (uf - u0);
+        const double c2 = c.high, c3 = d.high, c4 = e.high;
+        if (e == 0.0 && d == 0.0) {
+            if (distance < 0.0) return {Orbit::MissingTurn, NAN};
+            return {Orbit::Radial, distance};
+        }
+
+        // U' = u (2c + 3du + 4eu^2). For Q > 0 the smaller positive
+        // stationary point is the only possible minimum outside the horizon.
+        // Use the conjugate formula, which works for e = 0 (cubic) as well.
+        const double disc = 9.0*c3*c3 - 32.0*c2*c4;
+        const double minimum = c2 < 0.0 && disc > 0.0 ? -4.0*c2 / (3.0*c3 + sqrt(disc)) : INFINITY;
+        const double barrier = minimum < horizon ? value(minimum).high : 1.0;
+        if (minimum < horizon && fabs(barrier) <= 64.0 * DBL_EPSILON * (1.0 - c2*minimum*minimum))
+            return {Orbit::Critical, NAN};
+
+        if (barrier > 0.0) {
+            if (distance < 0.0) return {Orbit::MissingTurn, NAN};
+            Orbit orbit = e == 0.0 ? Orbit::ComplexCubic : Orbit::MixedQuartic;
+            if (c4 > 0.0) {
+                // Q < 0. The two real roots, if present, are negative.
+                if (disc <= 0.0 || (*this)((-3.0*c3 - sqrt(disc)) / (8.0*c4)) > 0.0)
+                    orbit = Orbit::ComplexQuartic;
+            }
+            return {orbit, direct_time(lo, hi, minimum, barrier)};
+        }
+
+        // U(-minimum) <= U(minimum) < 0, U(0) = 1 and U(horizon) >= 0.
+        const double u1 = root(-minimum, 0.0);
+        const Wide u2 = refine(root(0.0, minimum));
+        const Wide u3 = refine(root(minimum, horizon));
+        if (!(u1 < 0.0 && 0.0 < u2.high && u2.high < u3.high)) return {Orbit::Critical, NAN};
+        const Wide fourth = d + e * (u1 + u2 + u3);
+        // The last factor is |e|(u4-u) by Vieta, or just d for a cubic.
+        // Keeping this product avoids a divergent fourth root as e tends to 0.
+        auto time_to_turn = [&](double u, Wide turn, Wide other) {
+            if (u == turn.high) return 0.0;
+            const double A = turn.high - u1, B = fabs((turn - other).high), C = (fourth + e * turn).high;
+            return 2.0 * sqrt(fabs((u - turn).high)) *
+                   carlson_rf((u - u1) * B * C, A * fabs((u - other).high) * C, A * B * (fourth + e * u).high);
+        };
+        Orbit orbit;
+        Wide turn(0), other(0);
+        if (hi <= u2.high) {
+            orbit = e == 0.0 ? Orbit::OuterCubic : Orbit::OuterQuartic;
+            turn = u2;
+            other = u3;
+        } else if (lo >= u3.high) {
+            orbit = e == 0.0 ? Orbit::InnerCubic : Orbit::InnerQuartic;
+            turn = u3;
+            other = u2;
+        } else {
+            return {Orbit::Forbidden, NAN};
+        }
+        const double start = time_to_turn(u0, turn, other);
+        const double end = time_to_turn(uf, turn, other);
+        // The API supplies initial direction but no turn count. Take the
+        // direct path if possible, otherwise the path via the turning point.
+        if (distance >= 0.0) return {orbit, fabs(start - end)};
+        if (su * (turn.high - u0) < 0.0) return {Orbit::MissingTurn, NAN};
+        return {orbit, start + end};
+    }
+};
+
+// Jacobi cn(v|m) by descending the arithmetic-geometric means.
+// The complementary parameter keeps the nearly singular limit accurate.
+__device__ double jacobi_cn(double v, double complement) {
+    double ratios[16];
+    double a = 1.0, b = sqrt(complement);
+    int count = 0;
+    while (fabs(a - b) > 4.0 * DBL_EPSILON * a) {
+        if (count == 16) return NAN;
+        ratios[count++] = (a - b) / (a + b);
+        const double mean = 0.5 * (a + b);
+        b = sqrt(a * b);
+        a = mean;
+    }
+    double angle = ldexp(v * a, count);
+    while (count > 0) angle = 0.5 * (angle + asin(ratios[--count] * sin(angle)));
+    return cos(angle);
+}
+
+// Advance mu = cos(theta) through the radial Mino time. Its potential is
+// Q + c mu^2 - a^2 mu^4. Positive Q crosses the equator (cn), negative Q
+// oscillates on one side of it (dn), as in GEOMU Eqs. (39) and (42).
+__device__ double polar_endpoint(double a, Wide coefficient, double q, double mu0, int sm, double time) {
+    const double a2 = a*a, c = coefficient.high;
+    if (q == 0.0) {
+        if (mu0 == 0.0 || (a2 == 0.0 && c == 0.0)) return mu0;
+        if (a2 == 0.0 || c <= 0.0) return NAN;
+        const double peak = sqrt(c / a2);
+        if (fabs(mu0) > peak) return NAN;
+        return copysign(peak, mu0) / cosh(acosh(peak / fabs(mu0)) - copysign(1.0, mu0) * sm * sqrt(c) * time);
+    }
+    if (q < 0.0 && (a2 == 0.0 || c <= 0.0)) return NAN;
+    const double gap = sqrt(c*c + 4.0*a2*q);
+    if (!isfinite(gap)) return NAN;
+    const double top = c < 0.0 ? 2.0*q / (gap - c) : (gap + c) / (2.0*a2);
+    const double bottom = q > 0.0 ? 0.0 : -q / (a2 * top);
+    const double start = mu0*mu0;
+    if (!(bottom <= top && start >= bottom - 32.0 * DBL_EPSILON && start <= top + 32.0 * DBL_EPSILON))
+        return NAN;
+    if (top == bottom) return mu0;
+    // Evaluate the distance to the nearer turn through the factored
+    // polar potential. Subtracting two rounded latitudes here loses
+    // the initial phase when the squared momentum is only a few ulps.
+    const Wide m2 = Wide(mu0)*mu0;
+    const double w2 = fmax(0.0, (q + m2*(coefficient - Wide(a)*a*m2)).high);
+    double cos2, sin2;
+    if (start - bottom > top - start) {
+        const double scale = q > 0.0 ? q + a2*top*start : a2*(top - bottom)*(start - bottom);
+        sin2 = fmin(1.0, w2 / scale);
+        cos2 = 1.0 - sin2;
     } else {
-        // Quartic case - would need ZROOTS implementation
-        // For now, classify based on simple heuristics
-        if (u2 > uplus && u3 > uplus) return 5;
-        if (u0 <= u2) return 7;
-        if (u0 >= u3) return 8;
-        return 6; // Most complex case
+        cos2 = q > 0.0 ? start / top : fmin(1.0, w2 / (a2*(top-bottom)*(top-start)));
+        sin2 = 1.0 - cos2;
     }
-    
-    return 1; // Default case
+    const double complement = q > 0.0 ? q / (top * gap) : bottom / top;
+    const double speed = sqrt(q > 0.0 ? gap : a2 * top);
+    const double initial = sqrt(sin2) * carlson_rf(cos2, cos2 + complement*sin2, 1.0);
+    const double sign = copysign(1.0, mu0);
+    const double cn = jacobi_cn(initial - sign * sm * speed * time, complement);
+    return sign * (q > 0.0 ? sqrt(top)*cn : sqrt(bottom + (top - bottom)*cn*cn));
 }
 
-/*
- * Compute radial integral IU using Carlson elliptic integrals
- * This implements the proper GEOMU functionality with scientific accuracy
- */
-__device__ double compute_radial_integral(const GeokerrState& state) {
-    double iu = 0.0;
-    double dd = 2.0 * ((state.a - state.l)*(state.a - state.l) + state.q2);
-    double ee = -state.a*state.a * state.q2;
-    
-    // Use Carlson elliptic integrals based on orbit classification
-    switch (state.ncase) {
-        case 1: // Cubic real case 1
-        case 2: // Cubic real case 2
-            if (dd > 0.0) {
-                // Use Carlson RC for cubic cases
-                double arg1 = (state.u0 - state.u1) / (state.u0 - state.u2);
-                double arg2 = (state.u0 - state.u1) / (state.u0 - state.u3);
-                if (arg1 > 0.0 && arg2 > 0.0) {
-                    iu = state.su * sqrt(dd) * carlson_rc(arg1, arg2);
-                }
-            }
-            break;
-            
-        case 3: // Cubic complex case
-            if (dd > 0.0) {
-                // Simplified for complex cubic case
-                double delta_u = state.uf - state.u0;
-                iu = state.su * delta_u / sqrt(dd);
-            }
-            break;
-            
-        case 4: // Special case (q2=0, l=a)
-            iu = state.su * (state.uf - state.u0);
-            break;
-            
-        case 5: // Quartic complex case
-        case 7: // Quartic real case 1  
-        case 8: // Quartic real case 2
-            if (fabs(ee) > 1e-14) {
-                // Use Carlson RD for quartic cases
-                double arg1 = (state.u0 - state.u1) / (state.u0 - state.u2);
-                double arg2 = (state.u0 - state.u1) / (state.u0 - state.u3);
-                double arg3 = (state.u0 - state.u1) / (state.u0 - state.u4);
-                if (arg1 > 0.0 && arg2 > 0.0 && arg3 > 0.0) {
-                    iu = state.su * sqrt(fabs(ee)) * carlson_rd(arg1, arg2, arg3);
-                }
-            }
-            break;
-            
-        case 6: // Most complex quartic case
-            // Use Carlson RJ for the most complex case
-            if (fabs(ee) > 1e-14) {
-                double arg1 = (state.u0 - state.u1) / (state.u0 - state.u2);
-                double arg2 = (state.u0 - state.u1) / (state.u0 - state.u3);
-                double arg3 = (state.u0 - state.u1) / (state.u0 - state.u4);
-                double arg4 = (state.uf - state.u1) / (state.u0 - state.u1);
-                if (arg1 > 0.0 && arg2 > 0.0 && arg3 > 0.0 && arg4 > 0.0) {
-                    iu = state.su * sqrt(fabs(ee)) * carlson_rj(arg1, arg2, arg3, arg4);
-                }
-            }
-            break;
-            
-        default:
-            // Fallback to simplified calculation
-            iu = state.su * (state.uf - state.u0) * 0.1;
-    }
-    
-    return iu;
+struct GeokerrEndpoint {
+    Orbit orbit;
+    double mino_time;
+    double mu;
+};
+
+__device__ GeokerrEndpoint compute_geokerr_complete(double u0, double uf, double mu0,
+                                                    double a, double l, double q2, int su, int sm) {
+    const double horizon = 1.0 / (1.0 + sqrt(1.0 - a*a));
+    const RadialPotential potential{a, l, q2};
+    if (!(fabs(a) < 1.0 && fabs(mu0) <= 1.0 && u0 >= 0.0 && uf >= 0.0 && u0 <= horizon && uf <= horizon &&
+          isfinite(potential.c.high) && isfinite(potential.d.high) && potential.d.high >= 0.0 && isfinite(potential.e.high)) ||
+        (su != 1 && su != -1) || (sm != 1 && sm != -1))
+        return {Orbit::Forbidden, NAN, NAN};
+
+    const RadialPath path = potential.trace(u0, uf, su, horizon);
+    if (static_cast<int>(path.orbit) <= 0) return {path.orbit, NAN, NAN};
+    if (!isfinite(path.mino_time)) return {Orbit::IntegrationLimit, NAN, NAN};
+    const double mu = polar_endpoint(a, potential.c, q2, mu0, sm, path.mino_time);
+    if (!(fabs(mu) <= 1.0)) return {Orbit::PolarLimit, NAN, NAN};
+    return {path.orbit, path.mino_time, mu};
 }
 
-/*
- * Compute polar angle integral and evolution using Carlson elliptic integrals
- * This implements the proper GEOR functionality with scientific accuracy
- */
-__device__ void compute_polar_evolution(GeokerrState& state) {
-    // Special cases first
-    if (state.q2 == 0.0) {
-        state.muf = 0.0; // No polar motion
-        state.tmu = 0.0;
-        state.phimu = 0.0;
-        return;
-    }
-    
-    if (fabs(state.a) < 1e-14) {
-        // Schwarzschild case - use Carlson elliptic integrals
-        double ql2 = state.q2 + state.l2;
-        if (ql2 > 0.0) {
-            double muplus = sqrt(state.q2 / ql2);
-            if (fabs(state.mu0) > muplus) muplus = fabs(state.mu0);
-            
-            // Use Carlson RF for complete elliptic integral of first kind
-            double k2 = 1.0 - (state.mu0 / muplus) * (state.mu0 / muplus);
-            if (k2 > 0.0) {
-                double rf_val = carlson_rf(0.0, k2, 1.0);
-                state.i1mu = rf_val / sqrt(ql2);
-                state.i3mu = M_PI / sqrt(ql2);
-                
-                // Compute number of turning points
-                if (state.sm == 1) {
-                    state.tpm = (int)((state.iu - state.i1mu) / state.i3mu) + 
-                               (int)((1 + copysign(1.0, (state.iu - state.i1mu) / state.i3mu)) / 2.0);
-                } else {
-                    state.tpm = (int)((state.iu + state.i1mu) / state.i3mu);
-                }
-                
-                int a2 = state.sm * ((state.tpm % 2 == 0) ? 1 : -1);
-                int a3 = 2 * (int)((2.0 * state.tpm + 3.0 - state.sm) / 4.0) - 1;
-                
-                // Final polar angle using inverse elliptic integral
-                double arg = sqrt(ql2) * (state.iu - state.sm * state.i1mu - a3 * state.i3mu) / a2;
-                state.muf = -muplus * cos(arg);
-                state.tmu = fabs(state.a) * (state.muf - state.mu0) / sqrt(ql2);
-            }
-        }
-        return;
-    }
-    
-    // General Kerr case - use Carlson elliptic integrals
-    double ql2 = state.q2 + state.l2;
-    double discriminant = (state.a*state.a - ql2) * (state.a*state.a - ql2) + 4.0 * state.q2 * state.a*state.a;
-    
-    if (discriminant >= 0.0) {
-        double yy = -0.5 * (state.a*state.a - ql2 + copysign(1.0, state.a*state.a - ql2) * sqrt(discriminant));
-        
-        double mpos, mneg;
-        if ((state.a*state.a - ql2) < 0.0) {
-            mneg = -yy / (state.a*state.a);
-            mpos = state.q2 / yy;
-        } else {
-            mneg = state.q2 / yy;
-            mpos = -yy / (state.a*state.a);
-        }
-        
-        if (mpos > 1.0) mpos = 1.0;
-        double muplus = sqrt(fmax(0.0, mpos));
-        
-        if (muplus < fabs(state.mu0)) muplus = fabs(state.mu0);
-        
-        // Use Carlson elliptic integrals for polar motion
-        double k2 = 1.0 - (state.mu0 / muplus) * (state.mu0 / muplus);
-        if (k2 > 0.0) {
-            double rf_val = carlson_rf(0.0, k2, 1.0);
-            state.i1mu = rf_val / sqrt(ql2);
-            
-            // Simplified final angle computation using elliptic functions
-            double amplitude = asin(state.mu0 / muplus);
-            double delta_amplitude = state.iu * sqrt(ql2);
-            
-            state.muf = muplus * sin(amplitude + state.sm * delta_amplitude);
-            state.tmu = fabs(state.a) * fabs(state.muf - state.mu0) / muplus;
-        }
-    }
-    
-    state.phimu = 0.0; // Simplified - would need full implementation
-}
-
-/*
- * Main GEOKERR semi-analytic computation
- * Combines GEOR, GEOMU, and GEOPHITIME functionality
- */
-__device__ GeokerrState compute_geokerr_complete(double u0, double uf, double mu0, 
-                                                double a, double l, double q2,
-                                                int su, int sm) {
-    GeokerrState state;
-    
-    // Initialize input parameters
-    state.u0 = u0; state.uf = uf;
-    state.mu0 = mu0; state.muf = 0.0;
-    state.a = a; state.l = l; state.l2 = l*l; state.q2 = q2;
-    state.su = su; state.sm = sm;
-    
-    // Step 1: Classify orbit and find roots
-    state.ncase = classify_orbit(a, l, q2, u0, state.u1, state.u2, state.u3, state.u4);
-    
-    // Step 2: Compute radial integral (GEOMU functionality)
-    state.iu = compute_radial_integral(state);
-    
-    // Step 3: Compute polar angle evolution (GEOR functionality)
-    compute_polar_evolution(state);
-    
-    // Step 4: Compute Mino time components (GEOPHITIME functionality)
-    // Radial contribution to Mino time (from our previous implementation)
-    double dd = 2.0 * ((state.a - state.l)*(state.a - state.l) + state.q2);
-    double ee = -state.a*state.a * state.q2;
-    
-    switch (state.ncase) {
-        case 1: case 2: case 3:
-            if (dd > 0.0) {
-                state.lambdau = state.su * (state.uf - state.u0) / sqrt(dd);
-            } else {
-                state.lambdau = 0.0;
-            }
-            break;
-        case 4:
-            state.lambdau = state.su * (state.uf - state.u0);
-            break;
-        case 5: case 6: case 7: case 8:
-            if (fabs(ee) > 1e-14) {
-                state.lambdau = state.su * (state.uf - state.u0) / sqrt(fabs(ee));
-            } else {
-                state.lambdau = 0.0;
-            }
-            break;
-        default:
-            state.lambdau = 0.0;
-    }
-    
-    state.lambda = state.lambdau + state.tmu; // Equation (49)
-    
-    // Step 5: Compute coordinate evolution
-    state.phiu = 0.0;  // Simplified - would need full implementation
-    state.tu = 0.0;    // Simplified
-    
-    state.valid = true;
-    return state;
-}
+} // namespace
 
 /*
  * CUDA kernel for complete GEOKERR batch processing
@@ -337,17 +274,18 @@ __global__ void geokerr_complete_kernel(
     if (idx >= n_cases) return;
     
     // Compute complete geodesic
-    GeokerrState result = compute_geokerr_complete(
+    const GeokerrEndpoint result = compute_geokerr_complete(
         u0_array[idx], uf_array[idx], mu0_array[idx],
         a_array[idx], l_array[idx], q2_array[idx],
         su_array[idx], sm_array[idx]
     );
     
     // Store results
-    lambda_results[idx] = result.lambda;
-    muf_results[idx] = result.muf;
-    ncase_results[idx] = result.ncase;
-    valid_results[idx] = result.valid ? 1 : 0;
+    lambda_results[idx] = result.mino_time;
+    muf_results[idx] = result.mu;
+    const int ncase = static_cast<int>(result.orbit);
+    ncase_results[idx] = ncase > 0 ? ncase : 0;
+    valid_results[idx] = ncase > 0 ? 1 : 0;
 }
 
 /*
@@ -361,64 +299,64 @@ extern "C" void compute_geokerr_complete_cuda(
     int* h_ncase_results, char* h_valid_results,
     int n_cases
 ) {
-    // Device memory allocation
-    double *d_u0, *d_uf, *d_mu0, *d_a, *d_l, *d_q2;
-    int *d_su, *d_sm, *d_ncase_results;
-    double *d_lambda_results, *d_muf_results;
-    char *d_valid_results;
-    
-    size_t size_double = n_cases * sizeof(double);
-    size_t size_int = n_cases * sizeof(int);
-    size_t size_char = n_cases * sizeof(char);
-    
-    // Allocate device memory
-    cudaMalloc(&d_u0, size_double); cudaMalloc(&d_uf, size_double);
-    cudaMalloc(&d_mu0, size_double); cudaMalloc(&d_a, size_double);
-    cudaMalloc(&d_l, size_double); cudaMalloc(&d_q2, size_double);
-    cudaMalloc(&d_su, size_int); cudaMalloc(&d_sm, size_int);
-    cudaMalloc(&d_lambda_results, size_double);
-    cudaMalloc(&d_muf_results, size_double);
-    cudaMalloc(&d_ncase_results, size_int);
-    cudaMalloc(&d_valid_results, size_char);
-    
-    // Copy input data to device
-    cudaMemcpy(d_u0, h_u0, size_double, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_uf, h_uf, size_double, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_mu0, h_mu0, size_double, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_a, h_a, size_double, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_l, h_l, size_double, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_q2, h_q2, size_double, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_su, h_su, size_int, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_sm, h_sm, size_int, cudaMemcpyHostToDevice);
-    
-    // Launch kernel
-    int threads_per_block = 256;
-    int blocks = (n_cases + threads_per_block - 1) / threads_per_block;
-    
-    geokerr_complete_kernel<<<blocks, threads_per_block>>>(
-        d_u0, d_uf, d_mu0, d_a, d_l, d_q2, d_su, d_sm,
-        d_lambda_results, d_muf_results, d_ncase_results, d_valid_results,
-        n_cases
-    );
-    
-    // Copy results back to host
-    cudaMemcpy(h_lambda_results, d_lambda_results, size_double, cudaMemcpyDeviceToHost);
-    cudaMemcpy(h_muf_results, d_muf_results, size_double, cudaMemcpyDeviceToHost);
-    cudaMemcpy(h_ncase_results, d_ncase_results, size_int, cudaMemcpyDeviceToHost);
-    cudaMemcpy(h_valid_results, d_valid_results, size_char, cudaMemcpyDeviceToHost);
-    
-    // Free device memory
-    cudaFree(d_u0); cudaFree(d_uf); cudaFree(d_mu0);
-    cudaFree(d_a); cudaFree(d_l); cudaFree(d_q2);
-    cudaFree(d_su); cudaFree(d_sm);
-    cudaFree(d_lambda_results); cudaFree(d_muf_results); 
-    cudaFree(d_ncase_results); cudaFree(d_valid_results);
+    if (n_cases <= 0 || !h_lambda_results || !h_muf_results || !h_ncase_results || !h_valid_results) return;
+    const size_t n = static_cast<size_t>(n_cases);
+
+    // Each input or output column occupies n contiguous entries. Group by
+    // type so a partial allocation needs at most three releases.
+    double* values = nullptr;
+    int* integers = nullptr;
+    char* valid = nullptr;
+    auto solve = [&]() -> cudaError_t {
+        cudaError_t err = cudaMalloc(&values, 8*n*sizeof(double));
+        if (err != cudaSuccess) return err;
+        err = cudaMalloc(&integers, 3*n*sizeof(int));
+        if (err != cudaSuccess) return err;
+        err = cudaMalloc(&valid, n*sizeof(char));
+        if (err != cudaSuccess) return err;
+
+        const double* inputs[] = {h_u0, h_uf, h_mu0, h_a, h_l, h_q2};
+        for (int i = 0; i < 6; ++i) {
+            err = cudaMemcpy(values + i*n, inputs[i], n*sizeof(double), cudaMemcpyHostToDevice);
+            if (err != cudaSuccess) return err;
+        }
+        err = cudaMemcpy(integers, h_su, n*sizeof(int), cudaMemcpyHostToDevice);
+        if (err != cudaSuccess) return err;
+        err = cudaMemcpy(integers + n, h_sm, n*sizeof(int), cudaMemcpyHostToDevice);
+        if (err != cudaSuccess) return err;
+
+        geokerr_complete_kernel<<<(n + 255) / 256, 256>>>(
+            values, values + n, values + 2*n, values + 3*n, values + 4*n, values + 5*n,
+            integers, integers + n, values + 6*n, values + 7*n, integers + 2*n, valid, n_cases);
+        err = cudaGetLastError();
+        if (err != cudaSuccess) return err;
+
+        err = cudaMemcpy(h_lambda_results, values + 6*n, n*sizeof(double), cudaMemcpyDeviceToHost);
+        if (err != cudaSuccess) return err;
+        err = cudaMemcpy(h_muf_results, values + 7*n, n*sizeof(double), cudaMemcpyDeviceToHost);
+        if (err != cudaSuccess) return err;
+        err = cudaMemcpy(h_ncase_results, integers + 2*n, n*sizeof(int), cudaMemcpyDeviceToHost);
+        if (err != cudaSuccess) return err;
+        return cudaMemcpy(h_valid_results, valid, n*sizeof(char), cudaMemcpyDeviceToHost);
+    };
+
+    const cudaError_t err = solve();
+    cudaFree(values);
+    cudaFree(integers);
+    cudaFree(valid);
+    if (err != cudaSuccess) {
+        fprintf(stderr, "CUDA endpoint calculation failed: %s\n", cudaGetErrorString(err));
+        for (int i = 0; i < n_cases; ++i) {
+            h_lambda_results[i] = h_muf_results[i] = NAN;
+            h_ncase_results[i] = 0;
+            h_valid_results[i] = 0;
+        }
+    }
 }
 
-/*
- * Kernel to compute geodesic arrays at each λ point using semi-analytic method
- * This implements the same resampling approach as the Fortran reference
- */
+// A uniform stream samples affine time, not Mino time. As in the Fortran
+// wrapper, uf selects the initial direction. It does not set the time of
+// the final sample. Each thread follows its own ray to the requested time.
 __global__ void geokerr_complete_stream_kernel(
     double u0, double uf, double mu0, double a, double L, double Q2,
     double lam0, double dlam, int S,
@@ -427,21 +365,20 @@ __global__ void geokerr_complete_stream_kernel(
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= S) return;
 
-    double lam = lam0 + (double)idx * dlam;
-    
-    // Compute geodesic state at this λ using Carlson elliptic integrals
-    GeokerrState state = compute_geokerr_complete(u0, uf, mu0, a, L, Q2, 1, 1);
-    
-    // For now, use simplified mapping - in full implementation would solve for u, mu at this λ
-    // This is a placeholder until we implement the full inverse mapping
-    double progress = lam / (lam0 + (double)(S-1) * dlam);
-    
-    // Interpolate between initial and final states
-    u[idx] = u0 + progress * (uf - u0);
-    mu[idx] = mu0 + progress * (state.muf - mu0);
-    tt[idx] = progress * state.lambda;  // Time coordinate
-    phi[idx] = progress * state.phiu;   // Azimuthal coordinate  
-    affine[idx] = lam;                  // Mino time parameter
+    const double lam = lam0 + (double)idx * dlam;
+    const geokerr_motion::Directions direction{uf >= u0 ? 1 : -1, mu0 <= 0.0 ? 1 : -1};
+    const auto endpoint = compute_geokerr_complete(u0, uf, mu0, a, L, Q2,
+                                                   direction.inverse_radius, direction.latitude);
+    if (static_cast<int>(endpoint.orbit) <= 0 || !(u0 > 0.0)) {
+        u[idx] = mu[idx] = tt[idx] = phi[idx] = affine[idx] = NAN;
+        return;
+    }
+    const auto sample = geokerr_motion::affine_sample(u0, mu0, a, L, Q2, lam, direction);
+    u[idx] = (1.0/sample.r).high;
+    mu[idx] = sample.mu.high;
+    tt[idx] = sample.t.high;
+    phi[idx] = sample.phi.high;
+    affine[idx] = lam;
 }
 extern "C" int geokerr_complete_stream_cuda(
     double u0, double uf, double mu0, double a, double L, double Q2,
@@ -451,6 +388,8 @@ extern "C" int geokerr_complete_stream_cuda(
     if (S <= 0 || !h_u || !h_mu || !h_t || !h_phi || !h_affine) {
         return -1;
     }
+    const double end = lam0 + (S - 1)*dlam;
+    if (!isfinite(end) || lam0 < 0.0 || (S > 1 && dlam <= 0.0)) return -1;
 
     // Device memory for arrays
     double *d_u, *d_mu, *d_t, *d_phi, *d_aff;
@@ -462,10 +401,8 @@ extern "C" int geokerr_complete_stream_cuda(
     if ((err = cudaMalloc(&d_phi, bytes)) != cudaSuccess) { cudaFree(d_u); cudaFree(d_mu); cudaFree(d_t); return -2; }
     if ((err = cudaMalloc(&d_aff, bytes)) != cudaSuccess) { cudaFree(d_u); cudaFree(d_mu); cudaFree(d_t); cudaFree(d_phi); return -2; }
 
-    // Launch kernel to compute each sample using semi-analytic method
-    // Use 1D grid with appropriate block size
     int block_size = 256;
-    int num_blocks = (S + block_size - 1) / block_size;
+    int num_blocks = 1 + (S - 1) / block_size;
     geokerr_complete_stream_kernel<<<num_blocks, block_size>>>(
         u0, uf, mu0, a, L, Q2, lam0, dlam, S,
         d_u, d_mu, d_t, d_phi, d_aff
@@ -478,13 +415,18 @@ extern "C" int geokerr_complete_stream_cuda(
     }
 
     // Copy back
-    cudaMemcpy(h_u, d_u, bytes, cudaMemcpyDeviceToHost);
-    cudaMemcpy(h_mu, d_mu, bytes, cudaMemcpyDeviceToHost);
-    cudaMemcpy(h_t, d_t, bytes, cudaMemcpyDeviceToHost);
-    cudaMemcpy(h_phi, d_phi, bytes, cudaMemcpyDeviceToHost);
-    cudaMemcpy(h_affine, d_aff, bytes, cudaMemcpyDeviceToHost);
+    err = cudaMemcpy(h_u, d_u, bytes, cudaMemcpyDeviceToHost);
+    if (err == cudaSuccess) err = cudaMemcpy(h_mu, d_mu, bytes, cudaMemcpyDeviceToHost);
+    if (err == cudaSuccess) err = cudaMemcpy(h_t, d_t, bytes, cudaMemcpyDeviceToHost);
+    if (err == cudaSuccess) err = cudaMemcpy(h_phi, d_phi, bytes, cudaMemcpyDeviceToHost);
+    if (err == cudaSuccess) err = cudaMemcpy(h_affine, d_aff, bytes, cudaMemcpyDeviceToHost);
 
     // Cleanup
     cudaFree(d_u); cudaFree(d_mu); cudaFree(d_t); cudaFree(d_phi); cudaFree(d_aff);
+    if (err != cudaSuccess) return -3;
+    for (int i = 0; i < S; ++i) {
+        if (!(h_u[i] > 0 && isfinite(h_u[i]) && fabs(h_mu[i]) <= 1 &&
+              isfinite(h_t[i]) && isfinite(h_phi[i]))) return -4;
+    }
     return 0;
 }

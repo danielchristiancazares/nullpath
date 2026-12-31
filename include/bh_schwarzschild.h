@@ -307,7 +307,8 @@ __device__ inline bool integrateGeodesic(GeodesicState& state,
  * Between infinity (u = 0) and the horizon (u = 1/2), P is smallest at the photon
  * sphere u = 1/3, where it equals 1/beta^2 - 1/27. So a photon from infinity turns
  * back when b^2 > 27 M^2 and is captured when b^2 < 27 M^2. Nothing has to be
- * integrated to know which, and the angle swept is one elliptic integral.
+ * integrated to know which. The swept angle follows from one elliptic integral,
+ * or its weak deflection expansion far from the hole.
  */
 
 /**
@@ -378,6 +379,17 @@ __host__ __device__ inline SchwarzschildOrbit schwarzschild_orbit(double M, doub
     const double sqrt2 = 1.414213562373095048801689, sqrt3 = 1.732050807568877293527446;
     SchwarzschildOrbit o;
     b = fabs(b);
+    if (b >= 1e4 * M) {
+        // Subtracting pi from the swept angle loses the bend for distant rays.
+        // Expand alpha directly (Keeton & Petters, as in tools/schwarzschild_ref.py)
+        // and solve y^3 - y + 2x = 0 near y = 1 for y = r_min/b. At x <= 1e-4
+        // the first omitted terms are below 4e-21 rad and 5e-19 respectively.
+        const double x = M / b;
+        const double alpha = x * (4.0 + x * (15.0 * BH_PI_D / 4.0 + x * (128.0 / 3.0 +
+                             x * (3465.0 * BH_PI_D / 64.0 + x * (3584.0 / 5.0)))));
+        const double y = 1.0 - x * (1.0 + x * (1.5 + x * (4.0 + x * (105.0 / 8.0))));
+        return {RayStatus::Escaped, b * y, BH_PI_D + alpha, alpha};
+    }
     const double D = schwarzschild_barrier(M, b);
 
     if (D > 0.0) {

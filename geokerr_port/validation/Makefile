@@ -1,7 +1,7 @@
 # GEOKERR VALIDATION FRAMEWORK MAKEFILE
 # Builds the comprehensive validation system with cryptographic proofs
 
-.PHONY: all clean test install
+.PHONY: all clean test test-validator install native benchmark demo
 
 # Compiler settings
 CC = gcc
@@ -11,7 +11,8 @@ LDFLAGS = -lm
 # For CUDA integration (optional)
 NVCC = nvcc
 # CUDA compilation flags: disable FMAD contraction and FTZ for determinism; keep precise div/sqrt
-NVFLAGS = -O3 -arch=sm_60 -std=c++11 --fmad=false --prec-div=true --prec-sqrt=true --ftz=false
+SM ?= 89
+NVFLAGS = -O3 -arch=sm_$(SM) -std=c++17 --fmad=false --prec-div=true --prec-sqrt=true --ftz=false
 
 # Directories
 BUILD_DIR = build
@@ -38,6 +39,8 @@ GKVAL_CLI = $(BUILD_DIR)/gkval
 LIBGKVAL_CORE = $(BUILD_DIR)/libgkval_core.a
 LIBGKVAL_VALIDATOR = $(BUILD_DIR)/libgkval_validator.a
 FAILWIN_TEST = $(BUILD_DIR)/gkval_fail_window_test
+GRID_TEST = $(BUILD_DIR)/gkval_grid_test
+REFERENCE_TEST = $(BUILD_DIR)/gkval_reference_test
 
 # Default target
 all: $(BUILD_DIR) $(GKVAL_CLI) $(LIBGKVAL_CORE) $(LIBGKVAL_VALIDATOR)
@@ -55,23 +58,29 @@ $(LIBGKVAL_VALIDATOR): $(VALIDATOR_OBJS) $(LIBGKVAL_CORE)
 	ar rcs $@ $(VALIDATOR_OBJS)
 
 # Main CLI tool (with CUDA linking and rpath to reference lib)
-$(GKVAL_CLI): $(CLI_OBJS) $(LIBGKVAL_VALIDATOR) $(LIBGKVAL_CORE) $(BUILD_DIR)/geokerr_complete.o $(BUILD_DIR)/carlson_elliptic.o $(BUILD_DIR)/geokerr_stream.o
-	$(NVCC) $(NVFLAGS) -o $@ $(CLI_OBJS) $(LIBGKVAL_VALIDATOR) $(LIBGKVAL_CORE) $(BUILD_DIR)/geokerr_complete.o $(BUILD_DIR)/carlson_elliptic.o $(BUILD_DIR)/geokerr_stream.o $(LDFLAGS) \
-		-L$(REFLIB_DIR) -lgeokerr_ref \
-		-Xlinker -rpath -Xlinker $(abspath $(REFLIB_DIR))
+$(REFLIB_DIR)/libgeokerr_ref.so: ../reference/geokerr_eval_lambda.f90 ../reference/geokerr_original.f ../Makefile
+	$(MAKE) -C .. ref-lib
+
+$(REFLIB_DIR)/libgeokerr_native.so: ../reference/geokerr_eval_lambda.f90 ../reference/geokerr_original.f ../Makefile
+	$(MAKE) -C .. ref-lib-native
+
+native: $(BUILD_DIR)/gkval-native
+
+$(GKVAL_CLI): $(REFLIB_DIR)/libgeokerr_ref.so
+$(BUILD_DIR)/gkval-native: $(REFLIB_DIR)/libgeokerr_native.so
+$(GKVAL_CLI) $(BUILD_DIR)/gkval-native: $(CLI_OBJS) $(LIBGKVAL_VALIDATOR) $(LIBGKVAL_CORE) $(BUILD_DIR)/geokerr_complete.o $(BUILD_DIR)/carlson_elliptic.o
+	$(NVCC) $(NVFLAGS) -o $@ $(filter %.o,$^) $(filter %.a,$^) $(LDFLAGS) -L$(REFLIB_DIR) \
+	    -l:$(notdir $(filter %.so,$^)) -Xlinker -rpath -Xlinker $(abspath $(REFLIB_DIR))
 
 # CUDA object compilation
-$(BUILD_DIR)/geokerr_complete.o: ../cuda/geokerr_complete.cu
+$(BUILD_DIR)/geokerr_complete.o: ../cuda/geokerr_complete.cu ../cuda/geokerr_motion.cuh ../cuda/geokerr_affine.cuh | $(BUILD_DIR)
 	$(NVCC) $(NVFLAGS) -dc $< -o $@
 
-$(BUILD_DIR)/carlson_elliptic.o: ../cuda/carlson_elliptic.cu
-	$(NVCC) $(NVFLAGS) -dc $< -o $@
-
-$(BUILD_DIR)/geokerr_stream.o: ../cuda/geokerr_stream.cu
+$(BUILD_DIR)/carlson_elliptic.o: ../cuda/carlson_elliptic.cu | $(BUILD_DIR)
 	$(NVCC) $(NVFLAGS) -dc $< -o $@
 
 # Object file compilation
-$(BUILD_DIR)/%.o: $(SRC_DIR)/%.c
+$(BUILD_DIR)/%.o: $(SRC_DIR)/%.c | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -I$(INCLUDE_DIR) -c $< -o $@
 
 # Installation
@@ -84,19 +93,26 @@ install: all
 	install -D gkval_adapters.h /usr/local/include/gkval_adapters.h
 
 # Testing
-test: all $(FAILWIN_TEST)
-	@echo "Running validation framework tests..."
-	./$(GKVAL_CLI) init --run-id TEST001 --size 256 --delta 1e-2
-	@echo "✅ Test initialization complete"
-	@echo "Running fail window test..."
+test-validator: $(FAILWIN_TEST) $(GRID_TEST)
 	./$(FAILWIN_TEST)
-	@echo "✅ Fail window test passed"
-	@echo ""
-	@echo "To run a full validation test:"
-	@echo "  ./$(GKVAL_CLI) validate TEST001 ../build/geodesic_batch"
-	@echo ""
-	@echo "To audit results:"
-	@echo "  ./$(GKVAL_CLI) audit TEST001"
+	./$(GRID_TEST)
+
+$(REFERENCE_TEST): $(BUILD_DIR)/gkval_reference_test.o $(REFLIB_DIR)/libgeokerr_ref.so
+	$(CC) $(CFLAGS) -o $@ $< -L$(REFLIB_DIR) -lgeokerr_ref -Wl,-rpath,$(abspath $(REFLIB_DIR)) $(LDFLAGS)
+
+test: all test-validator $(REFERENCE_TEST)
+	./$(REFERENCE_TEST)
+	@set -e; work=$$(mktemp -d "$(BUILD_DIR)/comparison-XXXXXX"); cd "$$work"; \
+	    for arg in '--size -2' '--size 3foo' '--delta NaN' '--grid unknown' '--profile bogus' \
+	            '--quant-lsb 256' '--rtol -1' '--max-ulps -1' '--size 0' '--grid uniform_affine --delta 0'; do \
+	        if ../gkval init --run-id INVALID $$arg >/dev/null 2>&1 || test -d runs/INVALID; then \
+	            echo "Accepted invalid argument $$arg"; exit 1; \
+	        fi; \
+	    done; \
+	    ../gkval init --run-id DEFAULT; \
+	    ../gkval validate DEFAULT; \
+	    ../gkval init --run-id TURN --profile bitexact --size 4096 --grid uniform_affine --delta 0.026862026862026864; \
+	    ../gkval validate TURN
 
 # Demos and examples  
 demo: all
@@ -109,18 +125,13 @@ demo: all
 	@echo "2. Show generated manifest..."
 	@cat runs/DEMO/manifest.json
 	@echo ""
-	@echo "3. Run validation (demo mode with placeholder solvers)..."
-	./$(GKVAL_CLI) validate DEMO /dev/null || true
-	@echo ""
-	@echo "✅ Demo complete! Check runs/DEMO/ for generated files"
+	./$(GKVAL_CLI) validate DEMO
 
-# Performance testing
+# Time a full run in a separate directory, including both solvers.
 benchmark: all
-	@echo "GEOKERR VALIDATION PERFORMANCE BENCHMARK"
-	@echo "======================================="
-	@echo "Testing ULP quantization performance..."
-	@time -p bash -c 'for i in {1..10000}; do echo "1.2345678901234567e-12" | ./$(GKVAL_CLI) init --run-id BENCH$$i --size 1; done' 2>/dev/null || true
-	@echo "✅ Benchmark complete"
+	@set -e; work=$$(mktemp -d "$(BUILD_DIR)/benchmark-XXXXXX"); cd "$$work"; \
+	    ../gkval init --run-id BENCH; \
+	    time ../gkval validate BENCH
 
 # Development utilities
 format:
@@ -136,14 +147,11 @@ docs:
 # Clean build artifacts
 clean:
 	rm -rf $(BUILD_DIR)
-	rm -rf runs/
-	find . -name "*.o" -delete
-	find . -name "*.a" -delete
-	find . -name "*~" -delete
 
 # Integration with parent project
 integration: all
 	@echo "Integrating with GEOKERR CUDA port..."
+	mkdir -p ../build
 	cp $(GKVAL_CLI) ../build/
 	cp $(LIBGKVAL_CORE) ../build/
 	cp $(LIBGKVAL_VALIDATOR) ../build/
@@ -157,6 +165,7 @@ help:
 	@echo "Targets:"
 	@echo "  all         - Build all components"
 	@echo "  test        - Run basic functionality tests"
+	@echo "  test-validator - Check grids and saved mismatches with C only"
 	@echo "  demo        - Interactive demonstration"
 	@echo "  benchmark   - Performance testing"
 	@echo "  install     - Install to system directories"
@@ -174,9 +183,14 @@ help:
 
 # Dependencies
 $(BUILD_DIR)/gkval_core.o: gkval_core.c gkval_core.h
-$(BUILD_DIR)/gkval_io.o: gkval_io.c gkval_core.h
-$(BUILD_DIR)/gkval_validator.o: gkval_validator.c gkval_validator.h gkval_core.h
+$(BUILD_DIR)/gkval_io.o: gkval_io.c gkval_core.h gkval_validator.h
+$(BUILD_DIR)/gkval_validator.o: gkval_validator.c gkval_validator.h gkval_core.h gkval_adapters.h gkval_options.h
 $(BUILD_DIR)/gkval_adapters.o: gkval_adapters.c gkval_adapters.h gkval_validator.h gkval_core.h
-$(BUILD_DIR)/gkval_cli.o: gkval_cli.c gkval_core.h gkval_validator.h gkval_adapters.h
+$(BUILD_DIR)/gkval_cli.o: gkval_cli.c gkval_core.h gkval_validator.h gkval_adapters.h gkval_options.h
+$(BUILD_DIR)/gkval_grid_test.o: gkval_grid_test.c gkval_adapters.h gkval_validator.h gkval_core.h
+$(BUILD_DIR)/gkval_fail_window_test.o: gkval_core.h gkval_validator.h gkval_adapters.h
+$(GRID_TEST): $(BUILD_DIR)/gkval_grid_test.o $(BUILD_DIR)/gkval_adapters.o
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+
 $(FAILWIN_TEST): $(TEST_OBJS) $(CORE_OBJS) $(BUILD_DIR)/gkval_validator.o
 	$(CC) $(CFLAGS) -o $@ $(TEST_OBJS) $(CORE_OBJS) $(BUILD_DIR)/gkval_validator.o $(LDFLAGS)

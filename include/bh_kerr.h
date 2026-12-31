@@ -694,6 +694,17 @@ __device__ inline bool integrateGeodesicKerrD(GeodesicStateD& st, double M, doub
     return (st.r > r_plus + 1e-9 && st.theta > 1e-9 && st.theta < BH_PI_D - 1e-9);
 }
 
+// At a pole all meridians meet. Express the full transverse momentum in
+// the meridian of this ray so its sky direction survives even though Lz = 0.
+__host__ __device__ inline GeodesicStateD kerr_polar_ray(double M, double a, double r,
+                                                         double theta, double phi,
+                                                         double nr, double nth, double nphi) {
+    const double sigma = r*r + a*a;
+    const double lapse = sqrt((sigma - 2*M*r) / sigma);
+    const double meridian = phi + atan2(theta == 0.0 ? nphi : -nphi, nth);
+    return {0.0, r, theta, meridian, -lapse, nr / lapse, sqrt(sigma) * hypot(nth, nphi), 0.0};
+}
+
 /**
  * @brief Initialize a ray from a static observer camera in Kerr spacetime.
  *
@@ -725,33 +736,17 @@ __device__ __host__ inline GeodesicStateD init_ray_from_camera_general_d(double 
                                                                         double theta_cam,
                                                                         double phi_cam,
                                                                         double n_r, double n_theta, double n_phi) {
-    GeodesicStateD s{};
-    s.t = 0.0; s.r = r_cam; s.theta = theta_cam; s.phi = phi_cam;
+    if (theta_cam == 0.0 || theta_cam == BH_PI_D)
+        return kerr_polar_ray(M, a, r_cam, theta_cam, phi_cam, n_r, n_theta, n_phi);
 
-    // Use true FP64 metric for tetrad construction
-    double g_tt, g_tphi, g_phiphi, g_rr, g_thth;
-    kerr_blocks_cov_d(M, a, s.r, s.theta, g_tt, g_tphi, g_phiphi, g_rr, g_thth);
-
-    double ut = rsqrt(fmax(BH_EPS_D, -g_tt));
-    double er_r = rsqrt(fmax(BH_EPS_D, g_rr));
-    double eth_th = rsqrt(fmax(BH_EPS_D, g_thth));
-
-    // e_(phi) is orthogonal to the observer and points toward +phi for either sign of the spin
-    double ephi_phi = rsqrt(g_phiphi - g_tphi * g_tphi / g_tt);
-    double ephi_t = -g_tphi / g_tt * ephi_phi;
-
-    double E_loc = 1.0;
-    double pt_contra = E_loc * (ut + n_phi * ephi_t);
-    double pr_contra = E_loc * (n_r * er_r);
-    double pth_contra = E_loc * (n_theta * eth_th);
-    double pph_contra = E_loc * (n_phi * ephi_phi);
-
-    s.pt = g_tt * pt_contra + g_tphi * pph_contra;
-    s.pr = g_rr * pr_contra;
-    s.ptheta = g_thth * pth_contra;
-    s.pphi = g_tphi * pt_contra + g_phiphi * pph_contra;
-
-    return s;
+    double gtt, gtp, gpp, grr, gthth;
+    kerr_blocks_cov_d(M, a, r_cam, theta_cam, gtt, gtp, gpp, grr, gthth);
+    // Lower the tetrad analytically. The spatial basis is orthogonal to
+    // the static observer, so p_t is independent of the viewing direction.
+    const double energy = sqrt(-gtt);
+    const double L = gtp / energy + n_phi * sqrt(gpp - gtp * gtp / gtt);
+    return {0.0, r_cam, theta_cam, phi_cam, -energy,
+            n_r * sqrt(grr), n_theta * sqrt(gthth), L};
 }
 
 /**
@@ -819,7 +814,7 @@ __device__ __host__ inline double kerr_isco(double M, double a) {
  * @param a Spin parameter.
  * @param r Radial coordinate.
  * @param th Polar angle theta.
- * @return true if static observer is timelike (outside ergosphere).
+ * @return true if a static observer can be normalized outside the ergosphere.
  *
  * @note Use this to validate camera placement before calling
  *       init_ray_from_camera_general_d(). If false, use ZAMO camera instead.
@@ -827,7 +822,8 @@ __device__ __host__ inline double kerr_isco(double M, double a) {
 __device__ __host__ inline bool kerr_static_timelike(double M, double a, double r, double th) {
     double g_tt, g_tphi, g_phiphi, g_rr, g_thth;
     kerr_blocks_cov_d(M, a, r, th, g_tt, g_tphi, g_phiphi, g_rr, g_thth);
-    return g_tt < 0.0;
+    // At the static limit the time basis is null. Allow for roundoff in g_tt.
+    return g_tt < -BH_EPS_D;
 }
 
 /**
@@ -859,58 +855,23 @@ __device__ __host__ inline GeodesicStateD init_ray_from_camera_zamo_d(double M, 
                                                                      double theta_cam,
                                                                      double phi_cam,
                                                                      double n_r, double n_theta, double n_phi) {
-    GeodesicStateD s{};
-    s.t = 0.0; s.r = r_cam; s.theta = theta_cam; s.phi = phi_cam;
+    if (theta_cam == 0.0 || theta_cam == BH_PI_D)
+        return kerr_polar_ray(M, a, r_cam, theta_cam, phi_cam, n_r, n_theta, n_phi);
 
-    // Compute metric scalars in double precision
-    double ct = cos(theta_cam), st = sin(theta_cam);
-    double r2 = r_cam * r_cam, a2 = a * a;
-    double Sigma = fmax(BH_EPS_D, r2 + a2 * ct * ct);
-    double Delta = r2 - 2.0 * M * r_cam + a2;
-    double A = fmax(BH_EPS_D, (r2 + a2) * (r2 + a2) - a2 * Delta * st * st);
+    const double c = cos(theta_cam), s = sin(theta_cam);
+    const double r2 = r_cam * r_cam, a2 = a * a;
+    const double sigma = r2 + a2 * c * c;
+    const double delta = r2 - 2.0 * M * r_cam + a2;
+    const double A = (r2 + a2) * (r2 + a2) - a2 * delta * s * s;
+    const double lapse = sqrt(delta * sigma / A);
+    const double omega = 2.0 * M * a * r_cam / A;
 
-    // Lapse and frame-dragging angular velocity (with A protection)
-    double alpha = sqrt(fmax(BH_EPS_D, (Delta * Sigma) / A));
-    double omega = (2.0 * M * a * r_cam) / A;
-
-    // ZAMO tetrad basis vectors (contravariant components)
-    // e_(t) = (1/alpha) (partial_t + omega partial_phi)
-    double e_t_t = 1.0 / fmax(BH_EPS_D, alpha);
-    double e_t_phi = omega / fmax(BH_EPS_D, alpha);
-
-    // e_(r) = sqrt(Delta/Sigma) partial_r
-    double e_r_r = sqrt(fmax(BH_EPS_D, Delta / Sigma));
-
-    // e_(theta) = (1/sqrt(Sigma)) partial_theta
-    double e_th_th = 1.0 / sqrt(Sigma);
-
-    // e_(phi) = sqrt(Sigma/A) / sin(theta) partial_phi
-    double e_phi_phi = sqrt(fmax(BH_EPS_D, Sigma / A)) / fmax(BH_EPS_D, fabs(st));
-
-    // Construct contravariant 4-momentum from local direction.
-    // For a photon with local direction (n_r, n_theta, n_phi) in the ZAMO frame:
-    //   p^mu = E_loc * [e^mu_(t) + n_r * e^mu_(r) + n_theta * e^mu_(theta) + n_phi * e^mu_(phi)]
-    //
-    // The timelike leg e_(t) contributes to BOTH p^t and p^phi (frame dragging):
-    //   p^t   = e^t_(t) = 1/alpha
-    //   p^phi = e^phi_(t) + n_phi * e^phi_(phi) = omega/alpha + n_phi * sqrt(Sigma/A)/sin(theta)
-    //
-    // Note: Even for n_phi = 0, p^phi != 0 because the ZAMO co-rotates with spacetime.
-    double pt_contra = e_t_t;
-    double pr_contra = n_r * e_r_r;
-    double pth_contra = n_theta * e_th_th;
-    double pph_contra = e_t_phi + n_phi * e_phi_phi;
-
-    // Lower indices using true FP64 covariant metric
-    double g_tt, g_tphi, g_phiphi, g_rr, g_thth;
-    kerr_blocks_cov_d(M, a, r_cam, theta_cam, g_tt, g_tphi, g_phiphi, g_rr, g_thth);
-
-    s.pt = g_tt * pt_contra + g_tphi * pph_contra;
-    s.pr = g_rr * pr_contra;
-    s.ptheta = g_thth * pth_contra;
-    s.pphi = g_tphi * pt_contra + g_phiphi * pph_contra;
-
-    return s;
+    // In the ZAMO frame the measured energy is (E - omega L) / lapse = 1.
+    // Use the covariant basis directly. Sigma/A tends to zero as 1/r^2
+    // at large distance and must not be clamped to a fixed epsilon.
+    const double L = n_phi * s * sqrt(A / sigma);
+    return {0.0, r_cam, theta_cam, phi_cam, -lapse - omega * L,
+            n_r * sqrt(sigma / delta), n_theta * sqrt(sigma), L};
 }
 
 /* ============================================================================
@@ -932,6 +893,11 @@ __device__ __host__ inline GeodesicStateD init_ray_from_camera_zamo_d(double M, 
  * @return true if integration can continue, false if terminated.
  */
 __device__ inline bool rk4_step_d(const GeodesicStateD& s, double M, double a, double h, GeodesicStateD& s_out) {
+    const double horizon = M + sqrt(M*M - a*a);
+    auto in_chart = [=](const GeodesicStateD& point) {
+        return point.r > horizon + 1e-12 && point.theta > 1e-9 && point.theta < BH_PI_D - 1e-9;
+    };
+    if (!in_chart(s)) return false;
     auto deriv = [&](const GeodesicStateD& st, GeodesicStateD& d) {
         computeGeodesicDerivativesKerrD(st, M, a, d);
     };
@@ -945,6 +911,7 @@ __device__ inline bool rk4_step_d(const GeodesicStateD& s, double M, double a, d
     tmp.pt = st.pt + 0.5*h*k1.pt; tmp.pr = st.pr + 0.5*h*k1.pr;
     tmp.ptheta = st.ptheta + 0.5*h*k1.ptheta; tmp.pphi = st.pphi + 0.5*h*k1.pphi;
 
+    if (!in_chart(tmp)) return false;
     deriv(tmp, k2);
 
     tmp.t = st.t + 0.5*h*k2.t; tmp.r = st.r + 0.5*h*k2.r;
@@ -952,6 +919,7 @@ __device__ inline bool rk4_step_d(const GeodesicStateD& s, double M, double a, d
     tmp.pt = st.pt + 0.5*h*k2.pt; tmp.pr = st.pr + 0.5*h*k2.pr;
     tmp.ptheta = st.ptheta + 0.5*h*k2.ptheta; tmp.pphi = st.pphi + 0.5*h*k2.pphi;
 
+    if (!in_chart(tmp)) return false;
     deriv(tmp, k3);
 
     tmp.t = st.t + h*k3.t; tmp.r = st.r + h*k3.r;
@@ -959,6 +927,7 @@ __device__ inline bool rk4_step_d(const GeodesicStateD& s, double M, double a, d
     tmp.pt = st.pt + h*k3.pt; tmp.pr = st.pr + h*k3.pr;
     tmp.ptheta = st.ptheta + h*k3.ptheta; tmp.pphi = st.pphi + h*k3.pphi;
 
+    if (!in_chart(tmp)) return false;
     deriv(tmp, k4);
 
     double h6 = h / 6.0;
@@ -972,10 +941,7 @@ __device__ inline bool rk4_step_d(const GeodesicStateD& s, double M, double a, d
     s_out.ptheta += h6 * bh_rk4_sum(k1.ptheta, k2.ptheta, k3.ptheta, k4.ptheta);
     s_out.pphi += h6 * bh_rk4_sum(k1.pphi, k2.pphi, k3.pphi, k4.pphi);
 
-    double disc = M*M - a*a;
-    if (disc < 0.0) disc = 0.0;
-    double r_plus = M + sqrt(disc);
-    return (s_out.r > r_plus + 1e-12 && s_out.theta > 1e-9 && s_out.theta < BH_PI_D - 1e-9);
+    return in_chart(s_out);
 }
 
 /**
@@ -1006,13 +972,11 @@ __device__ inline double rk4_adaptive_step_d(GeodesicStateD& s, double M, double
                                              double rel_tol = BH_RK_REL_TOL, double abs_tol = BH_RK_ABS_TOL) {
     // Compute full step and two half-steps
     GeodesicStateD s_full, s_half1, s_half2;
-    bool ok1 = rk4_step_d(s, M, a, h, s_full);
-    double h2 = 0.5 * h;
-    bool ok2 = rk4_step_d(s, M, a, h2, s_half1);
-    bool ok3 = rk4_step_d(s_half1, M, a, h2, s_half2);
-
-    // If any step failed (hit horizon/pole), shrink and signal rejection
-    if (!(ok1 && ok2 && ok3)) {
+    const double h2 = 0.5 * h;
+    // Never evaluate another stage from a rejected point.
+    if (!rk4_step_d(s, M, a, h, s_full) ||
+        !rk4_step_d(s, M, a, h2, s_half1) ||
+        !rk4_step_d(s_half1, M, a, h2, s_half2)) {
         h *= 0.5;
         return 0.0;  // Reject step - state s is unchanged
     }
@@ -1022,6 +986,7 @@ __device__ inline double rk4_adaptive_step_d(GeodesicStateD& s, double M, double
         return fabs(a - b) / fmax(scale, 1e-30);
     };
 
+    double scale_t = abs_tol + rel_tol * fmax(fabs(s_full.t), fabs(s_half2.t));
     double scale_r = abs_tol + rel_tol * fmax(fabs(s_full.r), fabs(s_half2.r));
     double scale_th = abs_tol + rel_tol * fmax(fabs(s_full.theta), fabs(s_half2.theta));
     double scale_ph = abs_tol + rel_tol * fmax(fabs(s_full.phi), fabs(s_half2.phi));
@@ -1038,6 +1003,7 @@ __device__ inline double rk4_adaptive_step_d(GeodesicStateD& s, double M, double
         )
     );
 
+    e = fmax(e, err(s_full.t, s_half2.t, scale_t));
     // Accept step if error within tolerance
     if (e <= 1.0) {
         s = s_half2;  // Use more accurate result
@@ -1104,10 +1070,311 @@ __device__ __host__ inline bool kerr_photon_captured(double M, double a, double 
  * ============================================================================
  */
 
+// Cartesian direction in the frame before adding the azimuth due to
+// frame dragging. Both the disk plane (z = 0) and infinity (w = 0) are
+// regular in these variables. A ray can pass through either pole.
+template<typename Real>
+struct MinoState {
+    Real x[4]; // w = 1/r, n_x, n_y, n_z
+    Real v[4]; // derivatives with respect to backward Mino time
+};
+
+template<typename Real>
+struct KerrMotion {
+    Real M, a, E, L, A, B, K, C;
+
+    __device__ __host__ KerrMotion(double mass, double spin, const GeodesicStateD& at)
+        : M(mass), a(spin), E(-at.pt), L(at.pphi), A(a*E), B(a*(A-L)) {
+        const double s = sin(at.theta);
+        const double k = -spin * at.pt * s - (s == 0.0 ? 0.0 : at.pphi / s);
+        K = Real(at.ptheta * at.ptheta + k*k);
+        C = K + A*A - 2*B*E;
+    }
+
+    __device__ __host__ MinoState<Real> start(const GeodesicStateD& at) const {
+        const double s = at.theta == BH_PI_D ? 0.0 : sin(at.theta);
+        const double c = at.theta == BH_PI_D/2 ? 0.0 : cos(at.theta);
+        const double cp = cos(at.phi), sp = sin(at.phi);
+        const double w = 1.0 / at.r, up = -at.ptheta;
+        const double along = s == 0.0 ? 0.0 : -at.pphi / s;
+        const double dw = (1.0 - 2.0*M*w + double(a)*a*w*w) * at.pr;
+        return {{Real(w), Real(s*cp), Real(s*sp), Real(c)},
+                {Real(dw), Real(c*cp*up - sp*along), Real(c*sp*up + cp*along), Real(-s*up)}};
+    }
+
+    __device__ __host__ void force(const Real* x, Real* f) const {
+        const Real w = x[0], g = C + 2*A*A*x[3]*x[3];
+        f[0] = w * (2*B*(E + B*w*w) - K*(1 - 3*M*w + 2*a*a*w*w));
+        f[1] = -g * x[1];
+        f[2] = -g * x[2];
+        f[3] = (A*A - g) * x[3];
+    }
+};
+
+// Backward rays with positive p_r reach the sky only after a radial
+// turn. Solve for that turn using the conserved quantities. Stepping
+// through the minimum of the radial potential changes the deflection
+// appreciably for rays just outside the capture boundary.
+namespace kerr_scattering {
+
+struct RadialState {
+    double u, velocity;
+};
+
+struct Arc {
+    double time;     // M times the Mino interval
+    double drag;     // azimuth accumulated by frame dragging
+    double approach; // interval from the camera to the radial turn
+    double turn, f0, f1, f2, e;
+
+    // Set y = (turn-u)/f0. Then y'^2 = y (1+p y+q y^2+r y^3),
+    // where y = 0 at the turn. X = 1/y satisfies the cubic equation
+    // X'^2 = X^3+p X^2+q X+r. A tangent to the cubic gives X(2t)
+    // from X(t). Write the duplication formula in y so it stays
+    // regular at t = 0. Its derivative gives the radial velocity.
+    __host__ __device__ RadialState at(double time_from_turn) const {
+        const double p = f1, q = f0 * f2, r = f0 * f0 * e;
+        double t = time_from_turn;
+        int halvings = 0;
+        // Keep |p t^2|, |q t^4| and |r t^6| below successive powers
+        // of 1e-4, including where one of the coefficients vanishes.
+        while (halvings < 50) {
+            const double t2 = t * t;
+            if (fabs(p) * t2 <= 1e-4 && fabs(q) * t2 * t2 <= 1e-8 && fabs(r) * t2 * t2 * t2 <= 1e-12) break;
+            t *= 0.5;
+            ++halvings;
+        }
+        // Even Taylor solution at the turn through t^8.
+        const double a = p / 3, b = 2 * p * p / 45 + q / 5, c = p * p * p / 315 + 3 * p * q / 35 + r / 7;
+        const double x = t * t / 4;
+        double y = x * (1 + x * (a + x * (b + x * c)));
+        double dy = t * 0.5 * (1 + x * (2 * a + x * (3 * b + x * 4 * c)));
+        const double quartic = q * q - 4 * p * r;
+        for (int i = 0; i < halvings; ++i) {
+            const double f = 1 + y * (p + y * (q + y * r));
+            const double g = 1 + y * y * (-2 * q + y * (-8 * r + y * quartic));
+            const double doubled = 4 * y * f / g;
+            const double df = 1 + y * (2 * p + y * (3 * q + 4 * r * y));
+            const double dg = y * (-4 * q + y * (-24 * r + 4 * y * quartic));
+            dy *= (4 * df - doubled * dg) / (2 * g);
+            y = doubled;
+        }
+        return {turn - f0 * y, -f0 * dy};
+    }
+};
+
+struct Scattering {
+    // In this calculation u = M/r, a is spin in units of M.
+    double a, E, L, K, B, d2, offset;
+
+    __host__ __device__ explicit Scattering(const KerrMotion<double>& motion)
+        : a(motion.a / motion.M), E(motion.E), L(motion.L / motion.M), K(motion.K / (motion.M * motion.M)),
+          B(a * (a * E - L)), d2((1 - a) * (1 + a)),
+          offset((1 - fabs(a)) * (1 - fabs(a)) * E + fabs(a) * fma(2.0, E, a < 0 ? L : -L)) {}
+
+    // P = E + B u^2 and D = 1 - 2u + a^2 u^2. Keep 1-u separate
+    // to resolve the two horizon factors even for nearly maximal spin.
+    __host__ __device__ double numerator(double u, double gap) const { return E * gap * (1 + u) + offset * u * u; }
+
+    __host__ __device__ double potential(double u) const {
+        const double gap = 1 - u, p = numerator(u, gap);
+        return p * p - K * u * u * (gap * gap - d2 * u * u);
+    }
+
+    __host__ __device__ Arc integrate(double start, double camera_pr) const {
+        const double c = 2 * B * E - K, d = 2 * K, e = B * B - a * a * K;
+        const double disc = 9 * d * d - 32 * c * e;
+        if (!(c < 0 && disc > 0)) return {NAN, NAN};
+        // The first stationary point after zero brackets the outer root.
+        double lo = start, hi = -4 * c / (3 * d + sqrt(disc));
+        // For distant cameras the root can be many orders of magnitude
+        // smaller than the stationary point. Try twice the weak field
+        // estimate before bisecting, but always keep the root bracketed.
+        const double far = 2 * E / sqrt(-c);
+        if (far > lo && far < hi && potential(far) < 0) hi = far;
+        if (!(hi > lo && potential(hi) < 0)) return {NAN, NAN};
+        for (int i = 0; i < 64; ++i) {
+            const double mid = 0.5 * (lo + hi);
+            if (mid == lo || mid == hi) break;
+            if (potential(mid) > 0)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        const double b = 0.5 * (lo + hi), gap = 1 - b;
+        const double p = numerator(b, gap), delta = gap * gap - d2 * b * b;
+        // Write R(b-y) = y (f0 + y (f1 + y (f2 + y e))).
+        // u = b - s^2 cancels the integrable singularity at the turn.
+        const double f0 = 2 * b * (K * (delta - b * (gap + d2 * b)) - 2 * B * p);
+        const double f1 = c + b * (3 * d + 6 * e * b), f2 = -d - 4 * e * b;
+        const double horizon_gap = gap - b * sqrt(d2);
+        if (!(f0 > 0 && horizon_gap > 0)) return {NAN, NAN};
+
+        // The same integrand covers both legs out to the camera.
+        // Integrate the remaining leg just once, up to infinity.
+        const double distance = b - start;
+        double camera = sqrt(distance);
+        if (distance < 1e-4 * b) {
+            // At grazing incidence the camera and turn may round to
+            // exactly the same u. Use the known inward velocity instead.
+            const double h = 1 - start;
+            const double speed = camera_pr * (h * h - d2 * start * start);
+            camera = speed / sqrt(f0 + distance * (f1 + distance * (f2 + distance * e)));
+        }
+        // On each panel use the 16 point Gauss-Legendre rule. Begin
+        // on the smaller scale set by the neighboring root or the
+        // horizon pole in the azimuth, then double the panel endpoint.
+        const double end = sqrt(b);
+        double edge = sqrt(fmin(horizon_gap, f0 / fmax(f1, f0 / b)));
+        if (!(edge > 0)) return {NAN, NAN};
+        double time = 0, drag = 0, left = 0, approach = 0;
+        while (left < end) {
+            const double right = fmin(edge, left < camera ? camera : end);
+            const double mid = 0.5 * (left + right), half = 0.5 * (right - left);
+            const double factor = left < camera ? 2 * half : half;
+            constexpr double nodes[] = {.09501250983763744, .28160355077925891, .45801677765722739,
+                                        .61787624440264375, .75540440835500303, .86563120238783174,
+                                        .94457502307323258, .98940093499164993};
+            constexpr double weights[] = {.18945061045506850, .18260341504492359, .16915651939500254,
+                                          .14959598881657673, .12462897125553387, .09515851168249278,
+                                          .06225352393864789, .02715245941175409};
+            for (int i = 0; i < 8; ++i) {
+                for (int sign = -1; sign <= 1; sign += 2) {
+                    const double s = mid + sign * half * nodes[i], y = s * s;
+                    const double u = b - y, h = gap + y;
+                    const double dt = 2 * factor * weights[i] / sqrt(f0 + y * (f1 + y * (f2 + y * e)));
+                    time += dt;
+                    drag += dt * a * u * (2 * E * h + fma(-a, L, 2 * E) * u) / (h * h - d2 * u * u);
+                }
+            }
+            if (right == camera) approach = 0.5 * time;
+            left = right;
+            if (left == edge) edge *= 2;
+        }
+        return {time, drag, approach, b, f0, f1, f2, e};
+    }
+};
+
+// For a scattering ray put z = cos(theta) = sqrt(top) sin(chi).
+// chi' = sqrt(S - A^2 (1-z^2)), and 1-top = L^2/S. The azimuth
+// singularity at an axis is an ordinary ellipse in Cartesian coordinates.
+struct Latitude {
+    double scale, beta, ratio, top, bottom, start, sine, cosine;
+    double amplitude, initial;
+
+    __host__ __device__ Latitude(const Scattering& path, const GeodesicStateD& camera, double M) {
+        const double A = path.a * path.E, L = path.L;
+        const double z = camera.theta == BH_PI_D / 2 ? 0 : cos(camera.theta);
+        const double s = camera.theta == BH_PI_D ? 0 : sin(camera.theta);
+        const double dz = s * camera.ptheta / M;
+        const double q = path.K - (L - A) * (L - A);
+        const double b = q + L * L - A * A;
+        const double kappa2 = 0.5 * (b + sqrt(b * b + 4 * A * A * q));
+        const double S = kappa2 + A * A;
+        scale = sqrt(S);
+        beta = L / scale;
+        ratio = A * A / S;
+        const double u = dz / sqrt(kappa2 + A * A * z * z);
+        top = z * z + u * u;
+        bottom = beta * beta;
+        amplitude = sqrt(top);
+        start = atan2(z, u);
+        sine = amplitude == 0 ? 0 : z / amplitude;
+        cosine = amplitude == 0 ? 1 : u / amplitude;
+        initial = s == 0 ? 0 : atan2(-beta * z, u);
+    }
+
+    // At an equatorial crossing the ellipse is at a major vertex.
+    // Its angular speed and the residual precession together give
+    // the rate about the spin axis, excluding frame dragging.
+    __host__ __device__ MinoState<double> at_crossing(const RadialState& radial, int index) const {
+        const double phase_rate = scale * sqrt(1 - ratio);
+        const double precession_rate = scale * scale * ratio / (scale + phase_rate);
+        const double azimuth_rate = -beta * (phase_rate + precession_rate);
+        const double first_sign = (sine == 0 ? cosine : sine) > 0 ? -1 : 1;
+        const double dz = ((index % 2) ? -first_sign : first_sign) * amplitude * phase_rate;
+        // Rotate the crossing to the x axis.
+        return {{radial.u, 1, 0, 0}, {radial.velocity, 0, azimuth_rate, dz}};
+    }
+
+    struct Phase {
+        double elapsed, precession;
+    };
+
+    __host__ __device__ Phase phase(double chi, double s, double c) const {
+        // For exterior scattering orbits ratio <= 1/4. Integrate
+        // 1/sqrt(1 - ratio*g) by its binomial expansion.
+        // g = 1-z^2. Integration by parts gives the moments of g^j.
+        // The leading 1/g term in the azimuth is handled by the ellipse.
+        const double g0 = 1 - top * sine * sine, g1 = 1 - top * s * s;
+        double a = top * sine * cosine, b = top * s * c;
+        double older = 0, moment = chi - start;
+        double t = moment, precession = 0, coefficient = 1;
+        for (int j = 1; j <= 32; ++j) {
+            const double inv = 0.5 / j;
+            coefficient *= ratio * (1 - inv);
+            precession += coefficient * moment;
+            const double next = inv * (b - a) + (1 - inv) * (1 + bottom) * moment - (1 - 2 * inv) * bottom * older;
+            t += coefficient * next;
+            if (coefficient < 2e-17) break;
+            older = moment;
+            moment = next;
+            a *= g0;
+            b *= g1;
+        }
+        return {t, precession};
+    }
+
+    __host__ __device__ double first_crossing() const {
+        // A camera in the plane does not count as a disk hit.
+        if (sine == 0) return half_period();
+        return phase(sine > 0 ? BH_PI_D : 0, 0, 1).elapsed / scale;
+    }
+
+    __host__ __device__ double half_period() const {
+        return phase(start + BH_PI_D, -sine, -cosine).elapsed / scale;
+    }
+};
+
+__host__ __device__ inline void endpoint(const Latitude& polar, const GeodesicStateD& camera, const Arc& arc,
+                                         double sky[3]) {
+    const double target = polar.scale * arc.time;
+    const double start = polar.start, beta = polar.beta, top = polar.top;
+    if (top == 0) {
+        const double angle = camera.phi - arc.drag - beta * target;
+        sky[0] = cos(angle);
+        sky[1] = sin(angle);
+        sky[2] = 0;
+        return;
+    }
+    double chi = start + target * sqrt(1 - polar.ratio * (1 - 0.5 * top));
+    double cs = 0, sn = 0, precession = 0;
+    for (int i = 0; i < 8; ++i) {
+        sn = sin(chi);
+        cs = cos(chi);
+        const auto phase = polar.phase(chi, sn, cs);
+        precession = phase.precession;
+        const double change = (target - phase.elapsed) * sqrt(1 - polar.ratio * (1 - top * sn * sn));
+        if (fabs(change) < 2e-15) break;
+        chi += change;
+    }
+    const double angle = camera.phi - polar.initial - arc.drag - beta * precession;
+    const double ct = cos(angle), st = sin(angle);
+    sky[0] = ct * cs + st * beta * sn;
+    sky[1] = st * cs - ct * beta * sn;
+    sky[2] = polar.amplitude * sn;
+}
+} // namespace kerr_scattering
+
 /**
  * @brief The point of the sky a photon came from, exactly at infinity.
  *
- * Follows the photon back in time. Let w = 1/r, let n be the unit vector from the hole to the photon
+ * Follows the photon back in time. For positive p_r the photon first
+ * approaches the hole. Integrate from the turning point on both legs
+ * and solve the polar motion over the resulting Mino interval. For
+ * light coming directly from infinity, integrate the equations below.
+ *
+ * Let w = 1/r, let n be the unit vector from the hole to the photon
  * (z is the spin axis), and let K be Carter's constant as in kerr_photon_captured. With E = -p_t,
  * L = p_phi, A = a E, B = a (A - L) and a clock that runs as dlambda = (r^2 + a^2 cos^2(theta)) dtau
  * (Mino time), Carter's equations become two separate motions and a rotation of n about the axis:
@@ -1121,7 +1388,7 @@ __device__ __host__ inline bool kerr_photon_captured(double M, double a, double 
  *
  * @param M Black hole mass.
  * @param a Spin parameter (|a| < M).
- * @param at The photon anywhere outside the horizon and off the axis.
+ * @param at The photon anywhere outside the horizon.
  * @param[out] sky Unit vector toward the point it came from; its azimuth is measured like at.phi.
  * @return false if the numerical orbit fell into the hole or did not end. This can happen only to a
  *         photon within rounding of the edge of the shadow, or to one that kerr_photon_captured claims.
@@ -1129,23 +1396,27 @@ __device__ __host__ inline bool kerr_photon_captured(double M, double a, double 
  * @see Carter (1968), Global structure of the Kerr family of gravitational fields.
  */
 __device__ __host__ inline bool kerr_photon_origin(double M, double a, const GeodesicStateD& at, double sky[3]) {
-    const double E = -at.pt, L = at.pphi, A = a * E, B = a * (A - L);
-    const double s = sin(at.theta), c = cos(at.theta), k = A * s - L / s;
-    const double K = at.ptheta * at.ptheta + k * k, C = K + A * A - 2.0 * B * E;
-
-    // Position and velocity of (w, n). Going back in time turns every velocity around.
-    const double w0 = 1.0 / at.r, cp = cos(at.phi), sp = sin(at.phi), up = -at.ptheta, along = -L / s;
-    double x[4] = {w0, s * cp, s * sp, c};
-    double v[4] = {(1.0 - 2.0 * M * w0 + a * a * w0 * w0) * at.pr, c * cp * up - sp * along, c * sp * up + cp * along, -s * up};
+    if (!(at.pt < 0.0 && at.r > M + sqrt(M*M - a*a))) return false;
+    const KerrMotion<double> motion(M, a, at);
+    if (at.pr > 0) {
+        const kerr_scattering::Scattering path(motion);
+        const auto arc = path.integrate(M/at.r, at.pr);
+        if (!isfinite(arc.time)) return false;
+        kerr_scattering::endpoint(kerr_scattering::Latitude(path, at, M), at, arc, sky);
+        return isfinite(sky[0]) && isfinite(sky[1]) && isfinite(sky[2]);
+    }
+    const double E = motion.E, L = motion.L, A = motion.A, B = motion.B, K = motion.K;
+    auto state = motion.start(at);
+    auto& x = state.x;
+    auto& v = state.v;
+    // A Schwarzschild ray without angular momentum stays on its radial
+    // line. Its angular frequency vanishes, so it needs no angular step.
+    if (a == 0.0 && K == 0.0) {
+        if (!(v[0] < 0.0)) return false;
+        for (int j = 0; j < 3; ++j) sky[j] = x[j + 1];
+        return true;
+    }
     double turn = 0.0;
-
-    auto force = [&](const double* q, double* f) {
-        const double w = q[0], g = C + 2.0 * A * A * q[3] * q[3];
-        f[0] = w * (2.0 * B * (E + B * w * w) - K * (1.0 - 3.0 * M * w + 2.0 * a * a * w * w));
-        f[1] = -g * q[1];
-        f[2] = -g * q[2];
-        f[3] = (A * A - g) * q[3];
-    };
     auto drag = [&](double w) { return a * w * (2.0 * M * E - a * L * w) / (1.0 - 2.0 * M * w + a * a * w * w); };
 
     // Nystrom's fifth-order formula, 0.02 rad of orbit at a time
@@ -1154,13 +1425,13 @@ __device__ __host__ inline bool kerr_photon_origin(double M, double a, const Geo
         const bool last = v[0] < 0.0 && x[0] < -v[0] * h_max;
         const double h = last ? -x[0] / v[0] : h_max;
         double f1[4], f2[4], f3[4], f4[4], x2[4], x3[4], x4[4];
-        force(x, f1);
+        motion.force(x, f1);
         for (int j = 0; j < 4; ++j) x2[j] = x[j] + h / 5.0 * (v[j] + h / 10.0 * f1[j]);
-        force(x2, f2);
+        motion.force(x2, f2);
         for (int j = 0; j < 4; ++j) x3[j] = x[j] + h / 3.0 * (2.0 * v[j] + h / 9.0 * (7.0 * f2[j] - f1[j]));
-        force(x3, f3);
+        motion.force(x3, f3);
         for (int j = 0; j < 4; ++j) x4[j] = x[j] + h * (v[j] + h / 70.0 * (21.0 * f1[j] - 4.0 * f2[j] + 18.0 * f3[j]));
-        force(x4, f4);
+        motion.force(x4, f4);
         turn -= h / 336.0 * (14.0 * drag(x[0]) + 125.0 * drag(x2[0]) + 162.0 * drag(x3[0]) + 35.0 * drag(x4[0]));
         for (int j = 0; j < 4; ++j) {
             x[j] += h * (v[j] + h / 168.0 * (7.0 * f1[j] + 50.0 * f2[j] + 27.0 * f3[j]));

@@ -1,12 +1,12 @@
 /*
  * GEOKERR STREAMING VALIDATOR IMPLEMENTATION
  * 
- * Main validation loop with crash-safe resume, progress tracking,
- * and comprehensive error handling.
+ * Compare complete trajectories and record progress and mismatches.
  */
 
 #define _GNU_SOURCE
 #include "gkval_validator.h"
+#include "gkval_options.h"
 #include "gkval_adapters.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,11 +42,18 @@ int gkval_create_run_structure(const char* run_dir) {
 }
 
 int gkval_write_file_atomic(const char* filepath, const char* content) {
-    char temp_path[1024];
-    snprintf(temp_path, sizeof(temp_path), "%s.tmp", filepath);
-    
-    FILE* f = fopen(temp_path, "w");
-    if (!f) return GKVAL_ERROR_IO;
+    if (!filepath || !content) return GKVAL_ERROR_INVALID_ARG;
+    char temp_path[1100];
+    int length = snprintf(temp_path, sizeof(temp_path), "%s.XXXXXX", filepath);
+    if (length < 0 || (size_t)length >= sizeof(temp_path)) return GKVAL_ERROR_IO;
+    int fd = mkstemp(temp_path);
+    if (fd < 0) return GKVAL_ERROR_IO;
+    FILE* f = fdopen(fd, "w");
+    if (!f) {
+        close(fd);
+        unlink(temp_path);
+        return GKVAL_ERROR_IO;
+    }
     
     if (fputs(content, f) == EOF) {
         fclose(f);
@@ -60,9 +67,7 @@ int gkval_write_file_atomic(const char* filepath, const char* content) {
         return GKVAL_ERROR_IO;
     }
     
-    fclose(f);
-    
-    if (rename(temp_path, filepath) != 0) {
+    if (fclose(f) != 0 || rename(temp_path, filepath) != 0) {
         unlink(temp_path);
         return GKVAL_ERROR_IO;
     }
@@ -123,26 +128,23 @@ int gkval_load_session(gkval_session_t* session, const char* run_dir,
         session->cursor = cursor;
     }
     
-    // Try to load existing manifest
-    gkval_manifest_t manifest;
-    if (gkval_load_manifest(run_dir, &manifest) == GKVAL_SUCCESS) {
-        session->manifest = manifest;
+    ret = gkval_load_manifest(run_dir, &session->manifest);
+    if (ret != GKVAL_SUCCESS) {
+        fclose(session->ledger_file);
+        session->ledger_file = NULL;
     }
-    
-    return GKVAL_SUCCESS;
+    return ret;
 }
 
 int gkval_cleanup_session(gkval_session_t* session) {
     if (!session) return GKVAL_ERROR_INVALID_ARG;
     
-    // Save final cursor
-    gkval_save_cursor(session->run_dir, &session->cursor);
+    int status = gkval_save_cursor(session->run_dir, &session->cursor);
     
     // Close files
     if (session->ledger_file) {
-        fflush(session->ledger_file);
-        fsync(fileno(session->ledger_file));
-        fclose(session->ledger_file);
+        if (fflush(session->ledger_file) || fsync(fileno(session->ledger_file))) status = GKVAL_ERROR_IO;
+        if (fclose(session->ledger_file)) status = GKVAL_ERROR_IO;
         session->ledger_file = NULL;
     }
     
@@ -150,8 +152,7 @@ int gkval_cleanup_session(gkval_session_t* session) {
         fclose(session->progress_file);
         session->progress_file = NULL;
     }
-    
-    return GKVAL_SUCCESS;
+    return status;
 }
 
 // =============================================================================
@@ -224,36 +225,17 @@ bool gkval_check_invariants(const gkval_invariants_t* inv,
 // VALIDATION CORE FUNCTIONS
 // =============================================================================
 
-int gkval_validate_case(gkval_session_t* session, uint64_t case_id,
-                       const gkval_inputs_t* inputs, gkval_case_result_t* result) {
-    if (!session || !inputs || !result) {
-        return GKVAL_ERROR_INVALID_ARG;
-    }
-    
-    memset(result, 0, sizeof(*result));
-    result->case_id = case_id;
-    result->inputs = *inputs;
-    result->success = true;
-    
-    gkval_init_invariants(&result->invariants);
-    
+static int compare_fields(gkval_session_t* session, gkval_case_result_t* result) {
+    uint64_t case_id = result->case_id;
     uint64_t S = session->manifest.grid.S;
     uint64_t seg_size = GKVAL_DEFAULT_SEG_SIZE;
-    
-    // Initialize both solvers for this case
-    if (session->geokerr_solver->init_case(session->geokerr_solver, inputs) != 0 ||
-        session->port_solver->init_case(session->port_solver, inputs) != 0) {
-        return GKVAL_ERROR_IO;
-    }
+    if (!S || S > INT_MAX || !session->manifest.num_fields ||
+        session->manifest.num_fields > GKVAL_FIELD_AFFINE + 1)
+        return GKVAL_ERROR_INVALID_ARG;
     
     // Process each field
     for (size_t field_idx = 0; field_idx < session->manifest.num_fields; field_idx++) {
         gkval_field_t field = (gkval_field_t)field_idx;
-        
-        // Skip if already processed (for resume)
-        if (case_id == session->cursor.case_id && field < session->cursor.field) {
-            continue;
-        }
         
         size_t num_segments = 0;
         gkval_segment_leaf_t* segments = malloc((S / seg_size + 1) * sizeof(gkval_segment_leaf_t));
@@ -264,13 +246,6 @@ int gkval_validate_case(gkval_session_t* session, uint64_t case_id,
         
         // Process segments for this field
         for (uint64_t start = 0; start < S; start += seg_size) {
-            // Skip if already processed (for resume within field)
-            if (case_id == session->cursor.case_id && 
-                field == session->cursor.field && 
-                start < session->cursor.start) {
-                continue;
-            }
-            
             uint64_t n = (start + seg_size <= S) ? seg_size : (S - start);
             
             // Allocate segment data
@@ -295,30 +270,33 @@ int gkval_validate_case(gkval_session_t* session, uint64_t case_id,
                 return GKVAL_ERROR_IO;
             }
             
-            // Special handling for phi field (unwrap angles)
-            if (field == GKVAL_FIELD_PHI) {
-                gkval_unwrap_angles(geokerr_data, n);
-                gkval_unwrap_angles(port_data, n);
-            }
-            
-            // Check acceptance
+            // Both solvers supply unwrapped phi. Wrapping within each
+            // segment would conceal a missed revolution on a coarse grid.
             size_t first_fail;
             if (gkval_accept_block(geokerr_data, port_data, n, &session->manifest.tolerances, &first_fail) != GKVAL_SUCCESS) {
+                // Count the samples actually compared. Keep the cursor at the
+                // start of this segment so it cannot skip the mismatch.
+                gkval_update_invariants(&result->invariants, field, geokerr_data, port_data, first_fail + 1);
+                session->processed_segments++;
+                session->processed_samples += first_fail + 1;
+                session->cursor = (gkval_cursor_t){case_id, field, start};
+
                 // Create fail window (segment-local buffers; convert to absolute indices in helper).
-                gkval_create_fail_window(session, case_id, field, start, first_fail,
-                                        geokerr_data, port_data, n);
+                int status = gkval_create_fail_window(session, case_id, field, start, first_fail,
+                                                      geokerr_data, port_data, n);
                 
                 result->success = false;
+                result->failure_kind = GKVAL_SAMPLE_MISMATCH;
                 result->first_fail_field = field;
                 result->first_fail_index = start + first_fail;
+                result->reference_value = geokerr_data[first_fail];
+                result->cuda_value = port_data[first_fail];
                 
                 free(geokerr_data);
                 free(port_data);
                 free(segments);
-                return GKVAL_SUCCESS;  // Not an error, just a validation failure
+                return status;
             }
-            
-            // Update invariants
             gkval_update_invariants(&result->invariants, field, geokerr_data, port_data, n);
             
             // Quantize and hash GeoKerr data (the reference)
@@ -357,13 +335,14 @@ int gkval_validate_case(gkval_session_t* session, uint64_t case_id,
             session->processed_segments++;
             session->processed_samples += n;
             
-            // Update cursor
-            gkval_update_cursor(session, case_id, field, start + seg_size);
-            
-            // Cleanup
             free(geokerr_data);
             free(port_data);
             free(quantized);
+            int status = gkval_update_cursor(session, case_id, field, start + n);
+            if (status != GKVAL_SUCCESS) {
+                free(segments);
+                return status;
+            }
         }
         
         // Compute field root from segments
@@ -378,16 +357,18 @@ int gkval_validate_case(gkval_session_t* session, uint64_t case_id,
     // Check final invariants
     if (!gkval_check_invariants(&result->invariants, &session->manifest.tolerances)) {
         result->success = false;
+        result->failure_kind = GKVAL_INVARIANT_VIOLATION;
     }
+    return GKVAL_SUCCESS;
+}
 
+static int record_case(gkval_session_t* session, gkval_case_result_t* result) {
     // Capture grid info and turning points from reference solver for ledger
     double lam0 = 0.0, dlam = 0.0;
     int tpmi = -1, tpri = -1;
-    (void)gkval_geokerr_get_grid_info; // silence unused if not linked
-    (void)gkval_geokerr_get_tp_indices;
-    // These functions are declared in adapters header and implemented for GeoKerr solver
-    gkval_geokerr_get_grid_info(session->geokerr_solver, &lam0, &dlam);
-    gkval_geokerr_get_tp_indices(session->geokerr_solver, &tpmi, &tpri);
+    if (gkval_geokerr_get_grid_info(session->geokerr_solver, &lam0, &dlam) != GKVAL_SUCCESS ||
+        gkval_geokerr_get_tp_indices(session->geokerr_solver, &tpmi, &tpri) != GKVAL_SUCCESS)
+        return GKVAL_ERROR_IO;
     // Store invariants and bit patterns
     result->invariants.tpmi = (uint64_t)(tpmi);
     result->invariants.tpri = (uint64_t)(tpri);
@@ -400,20 +381,43 @@ int gkval_validate_case(gkval_session_t* session, uint64_t case_id,
 
     // Append ledger line
     char json_line[2048];
-    if (gkval_case_result_to_json(result, session->manifest.run_id, session->manifest.grid.S, json_line, sizeof(json_line)) == GKVAL_SUCCESS) {
-        gkval_append_ledger_line(session->run_dir, json_line);
+    int status = gkval_case_result_to_json(result, session->manifest.run_id, session->manifest.grid.S,
+                                            json_line, sizeof(json_line));
+    if (status != GKVAL_SUCCESS) return status;
+    return gkval_append_ledger_line(session->run_dir, json_line);
+}
+
+int gkval_validate_case(gkval_session_t* session, uint64_t case_id,
+                       const gkval_inputs_t* inputs, gkval_case_result_t* result) {
+    if (!session || !inputs || !result) return GKVAL_ERROR_INVALID_ARG;
+
+    memset(result, 0, sizeof(*result));
+    result->case_id = case_id;
+    result->inputs = *inputs;
+    gkval_init_invariants(&result->invariants);
+
+    gkval_solver_t* reference = session->geokerr_solver;
+    gkval_solver_t* port = session->port_solver;
+    if (reference->init_case(reference, inputs) != GKVAL_SUCCESS) return GKVAL_ERROR_IO;
+    if (port->init_case(port, inputs) != GKVAL_SUCCESS) {
+        reference->cleanup_case(reference);
+        return GKVAL_ERROR_IO;
     }
-    
-    // Cleanup solvers
-    session->geokerr_solver->cleanup_case(session->geokerr_solver);
-    session->port_solver->cleanup_case(session->port_solver);
-    
-    session->processed_cases++;
-    if (!result->success) {
-        session->failed_cases++;
+
+    // The saved cursor reports progress only. It cannot restore the
+    // values or invariants of an interrupted case. Always compare it in full.
+    session->cursor = (gkval_cursor_t){case_id, GKVAL_FIELD_U, 0};
+    // A mismatch completes the comparison, even when it occurs in the first segment.
+    result->success = true;
+    int status = compare_fields(session, result);
+    if (status == GKVAL_SUCCESS) {
+        session->processed_cases++;
+        if (!result->success) session->failed_cases++;
+        status = record_case(session, result);
     }
-    
-    return GKVAL_SUCCESS;
+    reference->cleanup_case(reference);
+    port->cleanup_case(port);
+    return status;
 }
 
 // =============================================================================
@@ -440,12 +444,6 @@ int gkval_create_fail_window(gkval_session_t* session, uint64_t case_id,
     }
     uint64_t start_abs = segment_start + start_local;
     uint64_t end_abs = segment_start + end_local;
-    
-    // Ensure fail_windows/<case_id> directory exists
-    char window_path[1024];
-    snprintf(window_path, sizeof(window_path), 
-             "%s/fail_windows/%lu/%s_%lu_%lu.bin",
-             session->run_dir, case_id, gkval_field_to_string(field), start_abs, end_abs);
     
     // Create case subdirectory
     char case_dir[1024];
@@ -505,8 +503,8 @@ int gkval_resume_validation(gkval_session_t* session) {
 }
 
 int gkval_checkpoint_progress(gkval_session_t* session) {
-    // TODO: Implement progress checkpointing
-    return GKVAL_SUCCESS;
+    if (!session) return GKVAL_ERROR_INVALID_ARG;
+    return gkval_save_cursor(session->run_dir, &session->cursor);
 }
 
 int gkval_case_result_to_json(const gkval_case_result_t* result,
@@ -514,19 +512,19 @@ int gkval_case_result_to_json(const gkval_case_result_t* result,
                              char* json_line, size_t max_len) {
     if (!result || !json_line || !run_id) return GKVAL_ERROR_INVALID_ARG;
 
-    // Helper to hex-encode hash
-    char field_roots_hex[GKVAL_MAX_FIELDS][GKVAL_HASH_SIZE * 2 + 1];
-    for (size_t f = 0; f < GKVAL_MAX_FIELDS; f++) {
-        for (int i = 0; i < GKVAL_HASH_SIZE; i++) {
-            sprintf(&field_roots_hex[f][i*2], "%02x", result->field_roots[f].bytes[i] & 0xff);
-        }
-        field_roots_hex[f][GKVAL_HASH_SIZE*2] = '\0';
+    // A sample mismatch ends the comparison before a case root can be computed.
+    char details[160];
+    if (result->success) {
+        char case_root_hex[GKVAL_HASH_SIZE * 2 + 1];
+        gkval_hash_to_hex(&result->case_root, case_root_hex);
+        snprintf(details, sizeof(details), "\"case_root\":\"%s\"", case_root_hex);
+    } else if (result->failure_kind == GKVAL_SAMPLE_MISMATCH) {
+        snprintf(details, sizeof(details), "\"first_fail_field\":\"%s\",\"first_fail_index\":%llu",
+                 gkval_field_to_string(result->first_fail_field),
+                 (unsigned long long)result->first_fail_index);
+    } else {
+        strcpy(details, "\"failure\":\"invariant\"");
     }
-    char case_root_hex[GKVAL_HASH_SIZE*2 + 1];
-    for (int i = 0; i < GKVAL_HASH_SIZE; i++) {
-        sprintf(&case_root_hex[i*2], "%02x", result->case_root.bytes[i] & 0xff);
-    }
-    case_root_hex[GKVAL_HASH_SIZE*2] = '\0';
 
     // Serialize minimal required fields
     int tpmi_print = (int)result->invariants.tpmi;
@@ -535,12 +533,12 @@ int gkval_case_result_to_json(const gkval_case_result_t* result,
         "{\"run_id\":\"%s\",\"case_id\":%lu,\"success\":%s,"
         "\"grid\":{\"S\":%lu,\"lam0_bits\":%llu,\"dlam_bits\":%llu},"
         "\"tpmi\":%d,\"tpri\":%d,"
-        "\"case_root\":\"%s\"}"
+        "%s}"
         , run_id, result->case_id, result->success ? "true" : "false",
         (unsigned long)grid_S,
         (unsigned long long)result->lam0_bits, (unsigned long long)result->dlam_bits,
         tpmi_print, tpri_print,
-        case_root_hex);
+        details);
     if (written <= 0 || (size_t)written >= max_len) return GKVAL_ERROR_IO;
     return GKVAL_SUCCESS;
 }
@@ -555,8 +553,8 @@ int gkval_manifest_to_json(const gkval_manifest_t* manifest,
         "  \"run_id\": \"%s\",\n"
         "  \"geokerr_commit\": \"%s\",\n"
         "  \"port_commit\": \"%s\",\n"
-        "  \"grid\": { \"type\": \"%s\", \"S\": %lu, \"delta\": %.15e },\n"
-        "  \"tolerances\": { \"atol\": %.15e, \"rtol\": %.15e, \"max_ulps\": %lu },\n"
+        "  \"grid\": { \"type\": \"%s\", \"S\": %lu, \"delta\": %.17g },\n"
+        "  \"tolerances\": { \"atol\": %.17g, \"rtol\": %.17g, \"max_ulps\": %lu },\n"
         "  \"quant_lsb\": %u,\n"
         "  \"fields\": [\"%s\", \"%s\", \"%s\", \"%s\", \"%s\"]\n"
         "}\n",
@@ -579,46 +577,37 @@ int gkval_manifest_to_json(const gkval_manifest_t* manifest,
 int gkval_json_to_manifest(const char* json_str, gkval_manifest_t* manifest) {
     if (!json_str || !manifest) return GKVAL_ERROR_INVALID_ARG;
     memset(manifest, 0, sizeof(*manifest));
-    // Very lightweight parser for our own format
-    // Extract string fields
-    const char* keys_s[] = {"run_id", "geokerr_commit", "port_commit", "type"};
-    char* targets_s[] = {manifest->run_id, manifest->geokerr_commit, manifest->port_commit, manifest->grid.type};
-    size_t sizes_s[] = {sizeof(manifest->run_id), sizeof(manifest->geokerr_commit), sizeof(manifest->port_commit), sizeof(manifest->grid.type)};
-    for (int i = 0; i < 4; i++) {
-        const char* k = keys_s[i];
-        const char* p = strstr(json_str, k);
-        if (p) {
-            const char* q = strchr(p, '"');
-            if (q) q = strchr(q + 1, '"');
-            if (q) {
-                const char* r = strchr(q + 1, '"');
-                if (r && (size_t)(r - (q + 1)) < sizes_s[i]) {
-                    strncpy(targets_s[i], q + 1, r - (q + 1));
-                }
-            }
-        }
-    }
-    // Extract numeric fields using sscanf on substrings
-    unsigned long S = 0, max_ulps = 0; double delta = 0, atol = 0, rtol = 0; unsigned int quant_lsb = 0;
-    {
-        const char* p = strstr(json_str, "\"S\""); if (p) sscanf(p, "\"S\"%*[^0-9]%lu", &S);
-        p = strstr(json_str, "\"delta\""); if (p) sscanf(p, "\"delta\"%*[^0-9.-]%lf", &delta);
-        p = strstr(json_str, "\"atol\""); if (p) sscanf(p, "\"atol\"%*[^0-9.-]%lf", &atol);
-        p = strstr(json_str, "\"rtol\""); if (p) sscanf(p, "\"rtol\"%*[^0-9.-]%lf", &rtol);
-        p = strstr(json_str, "\"max_ulps\""); if (p) sscanf(p, "\"max_ulps\"%*[^0-9]%lu", &max_ulps);
-        p = strstr(json_str, "\"quant_lsb\""); if (p) sscanf(p, "\"quant_lsb\"%*[^0-9]%u", &quant_lsb);
-    }
-    manifest->grid.S = S;
-    manifest->grid.delta = delta;
-    manifest->tolerances.atol = atol;
-    manifest->tolerances.rtol = rtol;
-    manifest->tolerances.max_ulps = max_ulps;
+    // Read the format emitted above. Keep each number as a token until
+    // its sign and range are checked, and require all five fields in order.
+    char size[32], delta[64], atol[64], rtol[64], ulps[32], bits[32];
+    int consumed = 0;
+    int matched = sscanf(json_str,
+        " { \"version\" : \"%*[^\"]\" ,"
+        " \"run_id\" : \"%63[^\"]\" ,"
+        " \"geokerr_commit\" : \"%63[^\"]\" ,"
+        " \"port_commit\" : \"%63[^\"]\" ,"
+        " \"grid\" : { \"type\" : \"%63[^\"]\" , \"S\" : %31[0-9] , \"delta\" : %63[-+.eE0-9] } ,"
+        " \"tolerances\" : { \"atol\" : %63[-+.eE0-9] , \"rtol\" : %63[-+.eE0-9] , \"max_ulps\" : %31[0-9] } ,"
+        " \"quant_lsb\" : %31[0-9] ,"
+        " \"fields\" : [ \"u\" , \"mu\" , \"t\" , \"phi\" , \"affine\" ] } %n",
+        manifest->run_id, manifest->geokerr_commit, manifest->port_commit, manifest->grid.type,
+        size, delta, atol, rtol, ulps, bits, &consumed);
+
+    uint64_t quant_lsb;
+    if (matched != 10 || !consumed || json_str[consumed] ||
+        check_run_id(manifest->run_id) != GKVAL_SUCCESS ||
+        parse_count(size, INT_MAX, &manifest->grid.S) != GKVAL_SUCCESS ||
+        parse_magnitude(delta, &manifest->grid.delta) != GKVAL_SUCCESS ||
+        check_grid_parameters(manifest->grid.type, manifest->grid.S, manifest->grid.delta) != GKVAL_SUCCESS ||
+        parse_magnitude(atol, &manifest->tolerances.atol) != GKVAL_SUCCESS ||
+        parse_magnitude(rtol, &manifest->tolerances.rtol) != GKVAL_SUCCESS ||
+        parse_count(ulps, UINT64_MAX, &manifest->tolerances.max_ulps) != GKVAL_SUCCESS ||
+        parse_count(bits, 52, &quant_lsb) != GKVAL_SUCCESS)
+        return GKVAL_ERROR_JSON;
+
     manifest->quant_lsb = (uint8_t)quant_lsb;
-    // Default fields (5)
-    const char* default_fields[] = {"u","mu","t","phi","affine"};
-    manifest->num_fields = 5;
-    for (size_t i = 0; i < manifest->num_fields; i++) {
-        strncpy(manifest->fields[i], default_fields[i], GKVAL_MAX_FIELD_NAME - 1);
-    }
+    manifest->num_fields = GKVAL_FIELD_AFFINE + 1;
+    for (size_t i = 0; i < manifest->num_fields; i++)
+        strcpy(manifest->fields[i], gkval_field_to_string((gkval_field_t)i));
     return GKVAL_SUCCESS;
 }

@@ -4,6 +4,7 @@
  * File operations for manifest, cursor, ledger, and fail windows.
  */
 
+#define _POSIX_C_SOURCE 200809L
 #include "gkval_core.h"
 #include "gkval_validator.h"
 #include <stdio.h>
@@ -53,7 +54,7 @@ int gkval_load_manifest(const char* run_dir, gkval_manifest_t* manifest) {
     buf[sz] = '\0';
     fclose(f);
 
-    int ret = gkval_json_to_manifest(buf, manifest);
+    int ret = memchr(buf, 0, (size_t)sz) ? GKVAL_ERROR_JSON : gkval_json_to_manifest(buf, manifest);
     free(buf);
     return ret;
 }
@@ -126,8 +127,7 @@ int gkval_append_ledger_line(const char* run_dir, const char* json_line) {
         return GKVAL_ERROR_IO;
     }
     
-    fclose(f);
-    return GKVAL_SUCCESS;
+    return fclose(f) == 0 ? GKVAL_SUCCESS : GKVAL_ERROR_IO;
 }
 
 // =============================================================================
@@ -172,8 +172,7 @@ int gkval_save_fail_window(const char* run_dir, uint64_t case_id,
         return GKVAL_ERROR_IO;
     }
     
-    fclose(f);
-    return GKVAL_SUCCESS;
+    return fclose(f) == 0 ? GKVAL_SUCCESS : GKVAL_ERROR_IO;
 }
 
 int gkval_load_fail_window(const char* run_dir, uint64_t case_id,
@@ -209,7 +208,7 @@ int gkval_load_fail_window(const char* run_dir, uint64_t case_id,
     if (magic != GKVAL_FAIL_WINDOW_MAGIC ||
         version != GKVAL_FAIL_WINDOW_VERSION ||
         field_id != (uint16_t)field ||
-        file_start != start || file_end != end) {
+        file_start != start || file_end != end || file_size != end - start) {
         fclose(f);
         return GKVAL_ERROR_IO;
     }

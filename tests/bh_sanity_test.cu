@@ -2,6 +2,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <algorithm>
+#include <cerrno>
+#include <climits>
+#include <limits>
 #include <cuda_runtime.h>
 
 #include "../include/bh_common.h"
@@ -14,10 +17,20 @@ __global__ void precomputeGeodesicsKernel(float mass, const float* impact_parame
                                           float* closest_approaches, int* ray_status, int num_rays);
 GeodesicLookupTable* precomputeGeodesics(float mass, int num_rays);
 
-static bool nearly_equal(float a, float b, float rel_tol) {
-    float diff = fabsf(a - b);
-    float scale = fmaxf(fabsf(a), fabsf(b));
-    return diff <= rel_tol * fmaxf(1.0f, scale);
+// Solve the turning point cubic independently of the kernel. Centering it at
+// r = 3M avoids cancellation when the two positive roots almost coincide.
+static double reference_radius(double mass, double b) {
+    const double gap = b * b - 27.0 * mass * mass;
+    if (gap < 0.0) return 2.0 * mass; // captured
+    double lo = 3.0 * mass, hi = b;
+    for (int i = 0; i < 40; ++i) {
+        const double r = 0.5 * (lo + hi);
+        const double d = r - 3.0 * mass;
+        // r^3 - b^2 (r - 2M) = (r - 3M)^2 (r + 6M) - (b^2 - 27 M^2) (r - 2M)
+        if (d * d * (r + 6.0 * mass) > gap * (r - 2.0 * mass)) hi = r;
+        else lo = r;
+    }
+    return 0.5 * (lo + hi);
 }
 
 int main() {
@@ -38,24 +51,42 @@ int main() {
     int num_rays = 20000;                 // resolution for b scan
 
     if (const char* s = std::getenv("BH_MASS")) {
-        float m = strtof(s, nullptr);
-        if (m > 0.0f) mass = m;
+        char* end;
+        mass = std::strtof(s, &end);
+        if (end == s || *end || !std::isfinite(mass) || mass <= 0) {
+            std::fprintf(stderr, "[fail] Invalid BH_MASS.\n");
+            return 1;
+        }
     }
     if (const char* s = std::getenv("BH_NUM_RAYS")) {
-        int n = std::max(1024, atoi(s));
-        num_rays = n;
+        char* end;
+        errno = 0;
+        const long n = std::strtol(s, &end, 10);
+        if (end == s || *end || errno == ERANGE || n < 2 || n > INT_MAX) {
+            std::fprintf(stderr, "[fail] Invalid BH_NUM_RAYS.\n");
+            return 1;
+        }
+        num_rays = std::max(1024, static_cast<int>(n));
     }
 
     std::printf("[info] mass=%.3f, rays=%d\n", mass, num_rays);
     const float Rs = SCHWARZSCHILD_MULTIPLIER * mass;
     const float bcrit_theory = bh_bcrit_from_Rs(Rs); // (3*sqrt(3)/2) * Rs
-    const float r_ph_theory = PHOTON_SPHERE_MULTIPLIER * Rs;    // 1.5 * Rs
 
     GeodesicLookupTable* table = precomputeGeodesics(mass, num_rays);
     if (!table) {
         std::fprintf(stderr, "[fail] Geodesic precompute failed.\n");
         return 1;
     }
+
+    auto release_table = [&]() {
+        delete[] table->impact_parameters;
+        delete[] table->deflection_angles;
+        delete[] table->closest_approaches;
+        delete[] table->bending_angles;
+        delete[] table->ray_status;
+        delete table;
+    };
 
     // Find the transition around b_crit: last non-escaped, first escaped
     int idx_escape = -1;
@@ -65,6 +96,7 @@ int main() {
         idx_last_non_esc = i;
     }
     if (idx_escape < 0 || idx_last_non_esc < 0) {
+        release_table();
         std::fprintf(stderr, "[fail] Could not bracket b_crit — check ray_status coverage.\n");
         return 1;
     }
@@ -95,50 +127,35 @@ int main() {
         status_out = st; rmin_out = rmin;
     };
 
-    float bcrit_est = 0.5f * (bL + bR);
     float refined_rmin = table->closest_approaches[idx_escape];
     for (int it = 0; it < 18; ++it) {
-        float bM = 0.5f * (bL + bR);
+        float bM = bL + 0.5f * (bR - bL);
         int st = 3; float rmin_tmp = 0.0f;
         classify_one(bM, mass, st, rmin_tmp);
         if (st == 0) { bR = bM; refined_rmin = rmin_tmp; }
         else { bL = bM; }
     }
-    bcrit_est = 0.5f * (bL + bR);
-
-    // Predict r_min from Schwarzschild turning-point cubic: b^2 = r^3 / (r - Rs)
-    auto rmin_from_b = [&](float b, float Rs) {
-        // Solve f(r)=r^3 - b^2 r + b^2 Rs = 0 for r>1.5 Rs using bracketing + bisection
-        float b2 = b * b;
-        auto f = [&](float r){ return r*r*r - b2 * r + b2 * Rs; };
-        float r_lo = 1.5f * Rs; // photon sphere
-        float r_hi = 5.0f * Rs; // initial upper bound
-        // Expand r_hi until f(r_hi) > 0 (guaranteed for sufficiently large r)
-        int grow = 0;
-        while (f(r_hi) <= 0.0f && grow++ < 20) r_hi *= 1.5f;
-        // Bisection
-        for (int it = 0; it < 32; ++it) {
-            float r_mid = 0.5f * (r_lo + r_hi);
-            float fm = f(r_mid);
-            if (fm > 0.0f) r_hi = r_mid; else r_lo = r_mid;
-        }
-        return 0.5f * (r_lo + r_hi);
-    };
-    float rmin_pred = rmin_from_b(bcrit_est, Rs);
-
+    const float bcrit_est = bL + 0.5f * (bR - bL);
     float b_rel_err = fabsf(bcrit_est - bcrit_theory) / bcrit_theory;
-    // r_min at the true critical impact parameter should be r_ph_theory (=1.5 Rs)
-    // Using bcrit_est to infer r_min is highly sensitive and biased; instead compare theory→theory mapping
-    float rmin_theory_from_bcrit = rmin_from_b(bcrit_theory, Rs);
-    float r_rel_err = fabsf(rmin_theory_from_bcrit - r_ph_theory) / r_ph_theory;
 
+    // Each returned radius belongs to the exact b sent to the GPU. In particular,
+    // refined_rmin belongs to the escaping endpoint bR, not the bracket midpoint.
+    auto radius_error = [mass](float b, float radius) {
+        if (!std::isfinite(b) || !std::isfinite(radius)) return std::numeric_limits<double>::infinity();
+        return std::fabs(radius / reference_radius(mass, b) - 1.0);
+    };
+    double max_radius_error = radius_error(bR, refined_rmin);
+    for (int i = 0; i < table->num_entries; ++i) {
+        const double error = radius_error(table->impact_parameters[i], table->closest_approaches[i]);
+        max_radius_error = std::max(max_radius_error, error);
+    }
+    constexpr double radius_tolerance = std::numeric_limits<float>::epsilon();
     bool ok_b = b_rel_err <= 0.05f;   // 5% tolerance
-    bool ok_r = r_rel_err <= 0.03f;   // 3% tolerance
 
     std::printf("[check] b_crit est=%.6f (%.6f M), theory=%.6f (%.6f M), rel_err=%.3f\n",
                 bcrit_est, bcrit_est / mass, bcrit_theory, bcrit_theory / mass, b_rel_err);
-    std::printf("[check] r_min@b_crit kernel≈%.6f, cubic(b_est)=%.6f, cubic(b_theory)=%.6f, theory=%.6f, rel_err=%.3f\n",
-                refined_rmin, rmin_pred, rmin_theory_from_bcrit, r_ph_theory, r_rel_err);
+    std::printf("[check] r_min at b=%.9g: kernel=%.9g, cubic=%.9g, max relative error over all rays=%.3e\n",
+                bR, refined_rmin, reference_radius(mass, bR), max_radius_error);
 
     // Monotonicity checks
     int violations_rmin = 0;
@@ -168,21 +185,15 @@ int main() {
     std::printf("[check] r_min monotonic non-decreasing vs b: violations=%d (allowed %d)\n", violations_rmin, allowed_rmin);
     std::printf("[check] |deflection| monotonic non-increasing for escaping rays: violations=%d (allowed %d)\n", violations_defl, allowed_defl);
 
-    // Cleanup
-    delete[] table->impact_parameters;
-    delete[] table->deflection_angles;
-    delete[] table->closest_approaches;
-    delete[] table->bending_angles;
-    delete[] table->ray_status;
-    delete table;
+    release_table();
 
-    if (ok_b && ok_r && ok_rmin && ok_defl) {
+    if (ok_b && max_radius_error <= radius_tolerance && ok_rmin && ok_defl) {
         std::puts("[pass] Schwarzschild sanity checks within tolerance.");
         return 0;
     }
 
     if (!ok_b) std::fprintf(stderr, "[fail] b_crit relative error > 5%%.\n");
-    if (!ok_r) std::fprintf(stderr, "[fail] r_min relative error > 3%%.\n");
+    if (max_radius_error > radius_tolerance) std::fprintf(stderr, "[fail] r_min relative error > %.3e.\n", radius_tolerance);
     if (!ok_rmin) std::fprintf(stderr, "[fail] r_min not monotonic vs b beyond slack.\n");
     if (!ok_defl) std::fprintf(stderr, "[fail] |deflection| not monotonic vs b for escaping rays.\n");
     return 1;

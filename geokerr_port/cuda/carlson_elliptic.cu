@@ -65,6 +65,10 @@ __constant__ double ERRTOL_RJ = 1.0e-3;  // ~4e-18 truncation error
 __constant__ double TINY = 1.5e-38;
 __constant__ double BIG = 3.0e37;
 
+// The bounds on each integral's arguments keep the duplication means
+// positive and representable. Only relative deviations control convergence.
+// In particular, RJ passes quantities cubic in its arguments to RC.
+
 /**
  * Carlson's elliptic integral of the first kind
  * RF(x,y,z) = integral from 0 to infinity of:
@@ -100,7 +104,6 @@ __device__ double carlson_rf(double x, double y, double z) {
         zt = 0.25 * (zt + alamb);
         
         double ave = third * (xt + yt + zt);
-        if (fabs(ave) < 1e-15) return NAN;  // Avoid division by zero
         
         double delx = (ave - xt) / ave;
         double dely = (ave - yt) / ave;
@@ -160,7 +163,6 @@ __device__ double carlson_rc(double x, double y) {
         xt = 0.25 * (xt + alamb);
         yt = 0.25 * (yt + alamb);
         double ave = third * (xt + yt + yt);
-        if (fabs(ave) < 1e-15) return NAN;  // Avoid division by zero
         
         double s = (yt - ave) / ave;
         
@@ -208,17 +210,15 @@ __device__ double carlson_rd(double x, double y, double z) {
         double sqrtz = sqrt(zt);
         double alamb = sqrtx * (sqrty + sqrtz) + sqrty * sqrtz;
         
-        double denominator = sqrtz * (zt + alamb);
-        if (fabs(denominator) > 1e-15) {
-            sum = sum + fac / denominator;
-        }
+        // zt stays positive. Dropping this term for small denominators
+        // would discard the largest contributions to RD.
+        sum += fac / (sqrtz * (zt + alamb));
         fac = 0.25 * fac;
         xt = 0.25 * (xt + alamb);
         yt = 0.25 * (yt + alamb);
         zt = 0.25 * (zt + alamb);
         
         double ave = 0.2 * (xt + yt + 3.0 * zt);
-        if (fabs(ave) < 1e-15) return NAN;  // Avoid division by zero
         
         double delx = (ave - xt) / ave;
         double dely = (ave - yt) / ave;
@@ -281,7 +281,9 @@ __device__ double carlson_rj(double x, double y, double z, double p) {
     } else {
         xt = fmin(fmin(x,y),z);
         zt = fmax(fmax(x,y),z);
-        yt = x + y + z - xt - zt;
+        // Select the middle argument directly. Subtracting the extremes
+        // from the sum can round it to zero when their scales differ.
+        yt = fmax(fmin(x, y), fmin(fmax(x, y), z));
         a_cpv = 1.0 / (yt - p);
         b_cpv = a_cpv * (zt - yt) * (yt - xt);
         pt = yt + b_cpv;
@@ -306,7 +308,6 @@ __device__ double carlson_rj(double x, double y, double z, double p) {
         pt = 0.25 * (pt + alamb);
         
         double ave = 0.2 * (xt + yt + zt + pt + pt);
-        if (fabs(ave) < 1e-15) return NAN;  // Avoid division by zero
         
         double delx = (ave - xt) / ave;
         double dely = (ave - yt) / ave;

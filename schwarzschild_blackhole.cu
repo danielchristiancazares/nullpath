@@ -5,9 +5,10 @@
 #include <cuda_runtime.h>
 #include <cmath>
 #include <cstdio>
-#include <vector>
+#include <memory>
+#include <limits>
+#include <new>
 #include <chrono>
-#include <cstring>
 #include <cstdlib>
 
 // Centralized constants and shared types
@@ -32,9 +33,20 @@ void precomputeGeodesicsKernel(float mass, const float* impact_parameters,
 
     const SchwarzschildOrbit orbit = schwarzschild_orbit(mass, impact_parameters[idx]);
     deflection_angles[idx] = (float)orbit.dphi;
-    bending_angles[idx] = (float)orbit.alpha; // pi was subtracted in FP64: weak bending keeps every float digit
+    bending_angles[idx] = (float)orbit.alpha; // retain weak bends even when dphi rounds to pi
     closest_approaches[idx] = (float)orbit.r_min;
     ray_status[idx] = (int)orbit.status;
+}
+
+// Overrides are measured in Schwarzschild radii. An unreadable bound
+// must not silently change which rays the caller asked to sample.
+static float impact_bound(const char* name, float fallback, float radius) {
+    const char* text = std::getenv(name);
+    if (!text) return fallback;
+    char* end;
+    const double value = std::strtod(text, &end) * radius;
+    if (text == end || *end || !(value > 0 && value <= std::numeric_limits<float>::max())) return NAN;
+    return static_cast<float>(value);
 }
 
 // Host function to precompute geodesic lookup table
@@ -44,6 +56,10 @@ GeodesicLookupTable* precomputeGeodesics(float mass, int num_rays) {
         std::fprintf(stderr, "num_rays must be >= 2.\n");
         return nullptr;
     }
+    if (!(mass > 0 && std::isfinite(mass))) {
+        std::fprintf(stderr, "Expected a positive finite mass.\n");
+        return nullptr;
+    }
     // Reference values for comparison and GeoKerr alignment
     const float Rs = SCHWARZSCHILD_MULTIPLIER * mass;
     const float bcrit_Rs = bh_bcrit_from_Rs(Rs);
@@ -51,33 +67,37 @@ GeodesicLookupTable* precomputeGeodesics(float mass, int num_rays) {
     printf("[ref] r_ph = %.6f (%.3f Rs), b_crit = %.6f (%.6f M)\n",
            bh_r_ph(Rs), BH_PHOTON_SPHERE_MULTIPLIER, bcrit_Rs, bcrit_M);
     
-    // Allocate host memory
-    GeodesicLookupTable* table = new GeodesicLookupTable();
+    const float b_min = impact_bound("BH_B_MIN_RS", 0.30f * bcrit_Rs, Rs);
+    const float b_max = impact_bound("BH_B_MAX_RS", 20.0f * bcrit_Rs, Rs);
+    if (!(b_min > 0 && b_min < b_max && std::isfinite(b_max) && std::isfinite(bcrit_Rs))) {
+        std::fprintf(stderr, "Expected finite bounds with 0 < BH_B_MIN_RS < BH_B_MAX_RS.\n");
+        return nullptr;
+    }
+
+    // Allocate the output columns once. Keep ownership here until the
+    // kernel and every transfer have completed.
+    auto table = std::unique_ptr<GeodesicLookupTable>(new(std::nothrow) GeodesicLookupTable{});
+    std::unique_ptr<float[]> h_impact_params(new(std::nothrow) float[num_rays]);
+    std::unique_ptr<float[]> h_deflection_angles(new(std::nothrow) float[num_rays]);
+    std::unique_ptr<float[]> h_closest_approaches(new(std::nothrow) float[num_rays]);
+    std::unique_ptr<float[]> h_bending_angles(new(std::nothrow) float[num_rays]);
+    std::unique_ptr<int[]> h_ray_status(new(std::nothrow) int[num_rays]);
+    if (!table || !h_impact_params || !h_deflection_angles || !h_closest_approaches ||
+        !h_bending_angles || !h_ray_status) {
+        std::fprintf(stderr, "Could not allocate the host geodesic table.\n");
+        return nullptr;
+    }
     table->mass = mass;
     table->num_entries = num_rays;
-    
-    std::vector<float> h_impact_params(num_rays);
-    std::vector<float> h_deflection_angles(num_rays);
-    std::vector<float> h_closest_approaches(num_rays);
-    std::vector<float> h_bending_angles(num_rays);
-    std::vector<int> h_ray_status(num_rays);
-    
-    // Generate impact parameter range
-    float b_min = 0.30f * bcrit_Rs;   // Focus resolution around the critical region
-    float b_max = 20.0f * bcrit_Rs;   // Still spans far field
-    if (const char* bmin_env = std::getenv("BH_B_MIN_RS")) {
-        float v = strtof(bmin_env, nullptr); if (v > 0.f) b_min = v * Rs;
+
+    // The ratio can overflow float even when both endpoints are finite.
+    const double ratio = static_cast<double>(b_max) / b_min;
+    h_impact_params[0] = b_min;
+    for (int i = 1; i < num_rays - 1; i++) {
+        const double t = static_cast<double>(i) / (num_rays - 1);
+        h_impact_params[i] = static_cast<float>(b_min * std::pow(ratio, t));
     }
-    if (const char* bmax_env = std::getenv("BH_B_MAX_RS")) {
-        float v = strtof(bmax_env, nullptr); if (v > 0.f) b_max = v * Rs;
-    }
-    if (b_min >= b_max) { b_min = Rs; b_max = 50.0f * Rs; }
-    
-    for (int i = 0; i < num_rays; i++) {
-        float t = (float)i / (num_rays - 1);
-        // Logarithmic spacing for better resolution near critical values
-        h_impact_params[i] = b_min * powf(b_max / b_min, t);
-    }
+    h_impact_params[num_rays-1] = b_max;
 
     // Allocate device memory
     float *d_impact_params = nullptr, *d_deflection_angles = nullptr, *d_closest_approaches = nullptr;
@@ -93,23 +113,23 @@ GeodesicLookupTable* precomputeGeodesics(float mass, int num_rays) {
 
     cudaError_t err;
     err = cudaMalloc(&d_impact_params, num_rays * sizeof(float));
-    if (err) { fprintf(stderr, "cudaMalloc d_impact_params failed: %s\n", cudaGetErrorString(err)); cleanup_device(); delete table; return nullptr; }
+    if (err) { fprintf(stderr, "cudaMalloc d_impact_params failed: %s\n", cudaGetErrorString(err)); cleanup_device(); return nullptr; }
     err = cudaMalloc(&d_deflection_angles, num_rays * sizeof(float));
-    if (err) { fprintf(stderr, "cudaMalloc d_deflection_angles failed: %s\n", cudaGetErrorString(err)); cleanup_device(); delete table; return nullptr; }
+    if (err) { fprintf(stderr, "cudaMalloc d_deflection_angles failed: %s\n", cudaGetErrorString(err)); cleanup_device(); return nullptr; }
     err = cudaMalloc(&d_closest_approaches, num_rays * sizeof(float));
-    if (err) { fprintf(stderr, "cudaMalloc d_closest_approaches failed: %s\n", cudaGetErrorString(err)); cleanup_device(); delete table; return nullptr; }
+    if (err) { fprintf(stderr, "cudaMalloc d_closest_approaches failed: %s\n", cudaGetErrorString(err)); cleanup_device(); return nullptr; }
     err = cudaMalloc(&d_bending_angles, num_rays * sizeof(float));
-    if (err) { fprintf(stderr, "cudaMalloc d_bending_angles failed: %s\n", cudaGetErrorString(err)); cleanup_device(); delete table; return nullptr; }
+    if (err) { fprintf(stderr, "cudaMalloc d_bending_angles failed: %s\n", cudaGetErrorString(err)); cleanup_device(); return nullptr; }
     err = cudaMalloc(&d_ray_status, num_rays * sizeof(int));
-    if (err) { fprintf(stderr, "cudaMalloc d_ray_status failed: %s\n", cudaGetErrorString(err)); cleanup_device(); delete table; return nullptr; }
+    if (err) { fprintf(stderr, "cudaMalloc d_ray_status failed: %s\n", cudaGetErrorString(err)); cleanup_device(); return nullptr; }
 
     // Copy input data to device
-    err = cudaMemcpy(d_impact_params, h_impact_params.data(), num_rays * sizeof(float), cudaMemcpyHostToDevice);
-    if (err) { fprintf(stderr, "cudaMemcpy H2D impact_params failed: %s\n", cudaGetErrorString(err)); cleanup_device(); delete table; return nullptr; }
+    err = cudaMemcpy(d_impact_params, h_impact_params.get(), num_rays * sizeof(float), cudaMemcpyHostToDevice);
+    if (err) { fprintf(stderr, "cudaMemcpy H2D impact_params failed: %s\n", cudaGetErrorString(err)); cleanup_device(); return nullptr; }
     
     // Launch kernel
     int block_size = 256;
-    int num_blocks = (num_rays + block_size - 1) / block_size;
+    int num_blocks = 1 + (num_rays - 1) / block_size;
     
     precomputeGeodesicsKernel<<<num_blocks, block_size>>>(
         mass, d_impact_params, d_deflection_angles, d_bending_angles, d_closest_approaches,
@@ -119,43 +139,36 @@ GeodesicLookupTable* precomputeGeodesics(float mass, int num_rays) {
     cudaError_t launch_err = cudaGetLastError();
     if (launch_err != cudaSuccess) {
         fprintf(stderr, "Kernel launch failed: %s\n", cudaGetErrorString(launch_err));
-        cleanup_device(); delete table; return nullptr;
+        cleanup_device(); return nullptr;
     }
 
     err = cudaDeviceSynchronize();
     if (err != cudaSuccess) {
         fprintf(stderr, "Kernel execution failed: %s\n", cudaGetErrorString(err));
-        cleanup_device(); delete table; return nullptr;
+        cleanup_device(); return nullptr;
     }
     
     // Copy results back to host
-    err = cudaMemcpy(h_deflection_angles.data(), d_deflection_angles, num_rays * sizeof(float), cudaMemcpyDeviceToHost);
-    if (err) { fprintf(stderr, "cudaMemcpy D2H deflection_angles failed: %s\n", cudaGetErrorString(err)); cleanup_device(); delete table; return nullptr; }
-    err = cudaMemcpy(h_bending_angles.data(), d_bending_angles, num_rays * sizeof(float), cudaMemcpyDeviceToHost);
-    if (err) { fprintf(stderr, "cudaMemcpy D2H bending_angles failed: %s\n", cudaGetErrorString(err)); cleanup_device(); delete table; return nullptr; }
-    err = cudaMemcpy(h_closest_approaches.data(), d_closest_approaches, num_rays * sizeof(float), cudaMemcpyDeviceToHost);
-    if (err) { fprintf(stderr, "cudaMemcpy D2H closest_approaches failed: %s\n", cudaGetErrorString(err)); cleanup_device(); delete table; return nullptr; }
-    err = cudaMemcpy(h_ray_status.data(), d_ray_status, num_rays * sizeof(int), cudaMemcpyDeviceToHost);
-    if (err) { fprintf(stderr, "cudaMemcpy D2H ray_status failed: %s\n", cudaGetErrorString(err)); cleanup_device(); delete table; return nullptr; }
-    
-    // Allocate and copy final results
-    table->impact_parameters = new float[num_rays];
-    table->deflection_angles = new float[num_rays];
-    table->closest_approaches = new float[num_rays]; 
-    table->bending_angles = new float[num_rays];
-    table->ray_status = new int[num_rays];
-    
-    memcpy(table->impact_parameters, h_impact_params.data(), num_rays * sizeof(float));
-    memcpy(table->deflection_angles, h_deflection_angles.data(), num_rays * sizeof(float));
-    memcpy(table->closest_approaches, h_closest_approaches.data(), num_rays * sizeof(float));
-    memcpy(table->bending_angles, h_bending_angles.data(), num_rays * sizeof(float));
-    memcpy(table->ray_status, h_ray_status.data(), num_rays * sizeof(int));
-    
+    err = cudaMemcpy(h_deflection_angles.get(), d_deflection_angles, num_rays * sizeof(float), cudaMemcpyDeviceToHost);
+    if (err) { fprintf(stderr, "cudaMemcpy D2H deflection_angles failed: %s\n", cudaGetErrorString(err)); cleanup_device(); return nullptr; }
+    err = cudaMemcpy(h_bending_angles.get(), d_bending_angles, num_rays * sizeof(float), cudaMemcpyDeviceToHost);
+    if (err) { fprintf(stderr, "cudaMemcpy D2H bending_angles failed: %s\n", cudaGetErrorString(err)); cleanup_device(); return nullptr; }
+    err = cudaMemcpy(h_closest_approaches.get(), d_closest_approaches, num_rays * sizeof(float), cudaMemcpyDeviceToHost);
+    if (err) { fprintf(stderr, "cudaMemcpy D2H closest_approaches failed: %s\n", cudaGetErrorString(err)); cleanup_device(); return nullptr; }
+    err = cudaMemcpy(h_ray_status.get(), d_ray_status, num_rays * sizeof(int), cudaMemcpyDeviceToHost);
+    if (err) { fprintf(stderr, "cudaMemcpy D2H ray_status failed: %s\n", cudaGetErrorString(err)); cleanup_device(); return nullptr; }
+
+    table->impact_parameters = h_impact_params.release();
+    table->deflection_angles = h_deflection_angles.release();
+    table->closest_approaches = h_closest_approaches.release();
+    table->bending_angles = h_bending_angles.release();
+    table->ray_status = h_ray_status.release();
+
     // Clean up device memory
     cleanup_device();
-    
+
     printf("Geodesic precomputation complete!\n");
-    return table;
+    return table.release();
 }
 
 // Simple test program
@@ -171,7 +184,7 @@ int main() {
     cudaDeviceProp prop;
     BH_CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
     printf("Using GPU: %s\n", prop.name);
-    printf("CUDA Cores (approx): ~%d\n", prop.multiProcessorCount * 128);
+    printf("Streaming multiprocessors: %d\n", prop.multiProcessorCount);
     printf("Global Memory: %.1f GB\n", prop.totalGlobalMem / (1024.0*1024.0*1024.0));
     
     // Test parameters

@@ -63,6 +63,11 @@ typedef struct {
     
 } gkval_session_t;
 
+typedef enum {
+    GKVAL_SAMPLE_MISMATCH,
+    GKVAL_INVARIANT_VIOLATION
+} gkval_failure_kind_t;
+
 // Case validation result
 typedef struct {
     uint64_t case_id;
@@ -90,8 +95,10 @@ typedef struct {
     
     // Status
     bool success;
+    gkval_failure_kind_t failure_kind;
     gkval_field_t first_fail_field;
     uint64_t first_fail_index;
+    double reference_value, cuda_value;
     
 } gkval_case_result_t;
 

@@ -19,13 +19,16 @@ extern "C" {
 // GEOKERR FORTRAN ADAPTER
 // =============================================================================
 
+// Each solver computes all fields in one call for the current ray.
+typedef enum { GKVAL_NO_RAY, GKVAL_GRID_READY, GKVAL_SAMPLES_READY } gkval_ray_state_t;
+
 typedef struct {
     // FORTRAN executable path
     char executable_path[512];
     
     // Current case state
     gkval_inputs_t current_inputs;
-    bool case_initialized;
+    gkval_ray_state_t state;
     
     // Grid parameters
     uint64_t grid_size;
@@ -40,7 +43,6 @@ typedef struct {
     
     // Cached field data
     double* field_data[GKVAL_MAX_FIELDS];
-    bool field_computed[GKVAL_MAX_FIELDS];
     
     // Working directory for temporary files
     char work_dir[512];
@@ -63,16 +65,16 @@ typedef struct {
     
     // Current case state
     gkval_inputs_t current_inputs;
-    bool case_initialized;
+    gkval_ray_state_t state;
     
     // Grid parameters
     uint64_t grid_size;
     double* grid_points;
+    char grid_type[64];
     
     // Device memory buffers
     double* d_field_data[GKVAL_MAX_FIELDS];
     double* h_field_data[GKVAL_MAX_FIELDS];
-    bool field_computed[GKVAL_MAX_FIELDS];
     
     // CUDA solver configuration
     int device_id;
@@ -88,7 +90,7 @@ gkval_solver_t* gkval_create_cuda_solver(int device_id,
 // GRID MANAGEMENT
 // =============================================================================
 
-// Generate uniform grid in lambda (Mino time parameter)
+// Generate uniform grid in lambda (GeoKerr affine parameter)
 int gkval_generate_uniform_lambda_grid(const gkval_inputs_t* inputs,
                                       uint64_t S, double delta,
                                       double** grid_points);

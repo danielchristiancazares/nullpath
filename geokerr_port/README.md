@@ -8,26 +8,31 @@ NullPath's renderer uses nothing from the port. It uses the original GeoKerr as 
 
 | Part | State |
 |---|---|
-| Original GeoKerr: `reference/geokerr_original.f` | Works. Its answers for 384 photons are in `validation/test_data/geodesic_reference.dat`, and NullPath agrees with them. |
-| Elliptic integrals: `cuda/carlson_elliptic.cu` | Right. All 5,000 test values are within 1e-12 of proven ones. |
-| Geodesic solvers: `cuda/geokerr_cuda.cu`, `geokerr_improved.cu`, `geokerr_complete.cu` | Unfinished and wrong. The first two miss all 112 photons they are tested with, the third misses 239 of 288. |
+| Original GeoKerr in `reference/geokerr_original.f` | The renderer agrees with its 384 capture and sky checks. The independent study below also checks coordinates and affine times on a separate set of rays. |
+| Elliptic integrals in `cuda/carlson_elliptic.cu` | All 15,005 checks pass, including 5,000 reference values, scaled arguments and special cases. |
+| Numerical geodesics in `cuda/geokerr_cuda.cu` and `geokerr_improved.cu` | Both trace inward rays with nonnegative initial polar velocity in μ. Each agrees with GeoKerr on 64 captures, 160 radial turns and all 160 sky directions to 0.001 radian. |
+| Endpoint solver in `cuda/geokerr_complete.cu` | Computes Mino time and final latitude. Tests cover all eight orbit classes, unreachable paths and 288 sky latitudes. This solver does not compute sky azimuth. |
 | Mino time: `cuda/mino_time_cuda.cu` | Unfinished. There are no reference values to check it with. |
 | Ray tracers: `cuda/blackhole_raytracer.cu`, `geokerr_ray_tracer.cu` | Outlines that call no solver. In the first every ray falls into the hole, in the second every ray escapes. |
-| `validation/`: gkval | Compares one path from `geokerr_complete.cu` with GeoKerr. All three recorded runs stopped at a mismatch. |
+| `validation/`: gkval | CUDA integrates to each requested affine time. The Fortran wrapper interpolates at those times. The validation directory can build both the original FP64 reference and a more precise reference. The original FP64 calculation can differ by more than two ULPs. |
 
 ## Checks
 
 ```bash
-make validate         # CUDA elliptic integrals against proven values
-make reference-data   # asks GeoKerr again (needs a FORTRAN compiler), then checks NullPath and the elliptic integrals
-make cuda             # builds the port and the programs below
-cd build
-./geokerr_validation        # geokerr_cuda.cu against GeoKerr
-./geokerr_final_validation  # geokerr_improved.cu against GeoKerr
-./geokerr_compare           # geokerr_complete.cu against GeoKerr
+make validate         # Carlson elliptic integrals
+make compare          # Orbit classes, Mino times and latitudes
+make accuracy         # Independent Hamiltonian study of 56 rays on Linux with Python and mpmath
+make directions       # Inward motion, radial turns, captures and sky directions
+make test             # All three checks above
+make reference-data   # Regenerate reference photon data with Fortran and run the checks
+make cuda             # Build all CUDA programs
+make -C validation test    # Compare all five fields on two grids
+make -C validation native  # Also build the original FP64 comparison
 ```
 
-The last three fail until the solvers are finished.
+Run these commands in this directory. Set `SM` for your GPU, for example `make SM=90 test` for an H100. The separate validation directory tests sampling and how the comparison tool records the first mismatch.
+
+The [accuracy study](validation/README.md#independent-accuracy-study) evaluates the original double precision routine directly. It also checks the CUDA affine solver over all eight orbit classes, including rays on either side of the capture boundary. This study uses neither interpolation nor the modified Fortran build.
 
 ## Test Data
 

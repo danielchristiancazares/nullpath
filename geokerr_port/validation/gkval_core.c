@@ -56,7 +56,6 @@ int gkval_validate_fp_env(bool fix) {
     //  - Flush-to-zero (FTZ): bit 15 must be 0 (disabled)
     //  - Denormals-are-zero (DAZ): bit 6 must be 0 (disabled)
     unsigned int mxcsr = _mm_getcsr();
-    unsigned int desired_mask = 0;
     unsigned int rc_bits = (mxcsr >> 13) & 0x3;
     int ok = (rc_bits == 0) && ((mxcsr & (1u << 15)) == 0) && ((mxcsr & (1u << 6)) == 0);
     if (ok) return GKVAL_SUCCESS;
@@ -189,8 +188,10 @@ int gkval_quantize_double(double x, uint8_t quant_lsb, uint64_t* quantized) {
     uint64_t tail = frac & mask;
     uint64_t frac_q = frac & ~mask;
     
-    // Round to nearest, ties to even
-    if (tail > half || (tail == half && ((frac_q >> quant_lsb) & 1))) {
+    // At one bit of precision the retained bit is the implicit leading
+    // one for normals and zero for subnormals.
+    const uint64_t significand = frac_q | ((uint64_t)(exp != 0) << 52);
+    if (tail > half || (tail == half && ((significand >> quant_lsb) & 1))) {
         frac_q += (1ULL << quant_lsb);
         
         // Handle carry into exponent
@@ -210,19 +211,16 @@ int gkval_quantize_double(double x, uint8_t quant_lsb, uint64_t* quantized) {
 
 int gkval_quantize_block(const double* data, size_t n, uint8_t quant_lsb,
                         uint8_t* output, size_t* output_len) {
-    if (!data || !output || !output_len || *output_len < n * sizeof(uint64_t)) {
+    if (!data || !output || !output_len || n > *output_len / sizeof(uint64_t)) {
         return GKVAL_ERROR_INVALID_ARG;
     }
     
-    uint64_t* quantized = (uint64_t*)output;
-    
     for (size_t i = 0; i < n; i++) {
-        int ret = gkval_quantize_double(data[i], quant_lsb, &quantized[i]);
-        if (ret != GKVAL_SUCCESS) {
-            return ret;
-        }
+        uint64_t value;
+        int ret = gkval_quantize_double(data[i], quant_lsb, &value);
+        if (ret != GKVAL_SUCCESS) return ret;
+        memcpy(output + i * sizeof(value), &value, sizeof(value));
     }
-    
     *output_len = n * sizeof(uint64_t);
     return GKVAL_SUCCESS;
 }
@@ -237,9 +235,10 @@ int gkval_quantize_block(const double* data, size_t n, uint8_t quant_lsb,
 static inline uint64_t gkval_ordered_uint64(double x) {
     uint64_t u;
     memcpy(&u, &x, sizeof(u));
-    // If sign bit is set (negative), flip all bits; else flip only the sign bit.
-    // This yields a total order compatible with IEEE-754 and two's-complement.
-    return (u & 0x8000000000000000ULL) ? ~u : (u ^ 0x8000000000000000ULL);
+    // The two representations of zero denote the same number. Counting
+    // both would put the smallest negative subnormal two ulps from +0.
+    const uint64_t sign = UINT64_C(1) << 63;
+    return u & sign ? sign - (u & ~sign) : sign + u;
 }
 
 uint64_t gkval_ulp_distance(double a, double b) {
@@ -260,8 +259,11 @@ uint64_t gkval_ulp_distance(double a, double b) {
 // =============================================================================
 
 bool gkval_accept_sample(double a, double b, const gkval_tolerances_t* tol) {
-    if (!tol) return false;
+    if (!tol || !isfinite(a) || !isfinite(b)) return false;
     
+    if (tol->max_ulps == 0 && tol->atol == 0 && tol->rtol == 0)
+        return memcmp(&a, &b, sizeof(a)) == 0;
+
     // Check absolute/relative tolerance
     double abs_diff = fabs(a - b);
     double max_val = fmax(fabs(a), fabs(b));
@@ -270,10 +272,6 @@ bool gkval_accept_sample(double a, double b, const gkval_tolerances_t* tol) {
     // ULP check
     uint64_t ulp_dist = gkval_ulp_distance(a, b);
     bool ulp_ok = (ulp_dist <= tol->max_ulps);
-
-    // Debug printf can be noisy; keep commented unless troubleshooting
-    // printf("ACCEPT_SAMPLE: a=%.10f, b=%.10f, abs_diff=%.2e, max=%.6f, thr=%.2e, abs_rel_ok=%d, ulp=%lu, ulp_ok=%d\n",
-    //        a, b, abs_diff, max_val, tol->atol + tol->rtol * max_val, abs_rel_ok, (unsigned long)ulp_dist, ulp_ok);
 
     return abs_rel_ok && ulp_ok;
 }
@@ -300,12 +298,8 @@ int gkval_accept_block(const double* a, const double* b, size_t n,
 
 double gkval_unwrap_angle(double angle_prev, double angle_curr) {
     double diff = angle_curr - angle_prev;
-    if (diff > M_PI) {
-        return angle_curr - 2.0 * M_PI;
-    } else if (diff < -M_PI) {
-        return angle_curr + 2.0 * M_PI;
-    }
-    return angle_curr;
+    if (fabs(diff) <= M_PI) return angle_curr;
+    return angle_prev + remainder(diff, 2.0 * M_PI);
 }
 
 int gkval_unwrap_angles(double* angles, size_t n) {

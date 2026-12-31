@@ -19,6 +19,37 @@ struct GoldenRow { double a, r, theta, pr, ptheta, pphi, sky[3], gap; };
 int main() {
     double worst = 0.0;
     int checks = 0, wrong = 0;
+    // At zero angular momentum the backward ray either goes straight
+    // to the observer's sky direction or enters the horizon.
+    GeodesicStateD radial{};
+    radial.r = 4.0;
+    radial.theta = BH_PI_D / 2;
+    radial.phi = BH_PI_D / 2;
+    radial.pt = -1.0;
+    radial.pr = -2.0;
+    double sky[3]{};
+    wrong += !kerr_photon_origin(1.0, 0, radial, sky) ||
+             !(std::hypot(sky[0], sky[1] - 1, sky[2]) < 1e-14);
+    radial.pr = 2.0;
+    wrong += kerr_photon_origin(1.0, 0, radial, sky);
+    radial.r = 2.0;
+    radial.pr = -2.0;
+    wrong += kerr_photon_origin(1.0, 0, radial, sky);
+    checks += 3;
+
+    // A camera this far away sees the flat space direction to machine
+    // precision. Its radial turn is at u of order 1e-25, far from the
+    // scale of the stationary point that brackets the turn.
+    for (double right : {0.25, 1e8}) {
+        const double up = 2*right;
+        const double norm = 1 / std::hypot(1.0, right, up);
+        const auto far = init_ray_from_camera_general_d(1, 0.6, 1e25, BH_PI_D/2, 0,
+                                                       norm, up*norm, -right*norm);
+        wrong += !kerr_photon_origin(1, 0.6, far, sky) ||
+                 !(std::hypot(sky[0]+norm, sky[1]-right*norm, sky[2]-up*norm) < 1e-12);
+        ++checks;
+    }
+
     for (const GoldenRow& g : GOLDEN) {
         for (double M : {1e-3, 1.0, 1e6}) {
             for (double E : {0.1, 1.0, 30.0}) {

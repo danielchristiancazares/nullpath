@@ -17,11 +17,12 @@ static const double R_CAM = 100.0, GAIN = 1500.0; // R_CAM in units of M, unless
 struct Vec { double x, y, z; };
 static Vec combine(double a, Vec p, double b, Vec q) { return {a * p.x + b * q.x, a * p.y + b * q.y, a * p.z + b * q.z}; }
 
-static std::vector<unsigned char> picture(std::vector<const char*> options) {
-    std::vector<const char*> args = {"render", "--w", "240", "--h", "135", "--rcam", "50", "--disk-gain", "1500",
+static std::vector<unsigned char> picture(std::vector<const char*> options, int width = W, int height = H) {
+    const auto w = std::to_string(width), h = std::to_string(height);
+    std::vector<const char*> args = {"render", "--w", w.c_str(), "--h", h.c_str(), "--rcam", "50", "--disk-gain", "1500",
                                      "--bg-sigma", "1", "--bg-bright", "6", "--out", PICTURE};
     args.insert(args.end(), options.begin(), options.end());
-    std::vector<unsigned char> rgb(3 * W * H);
+    std::vector<unsigned char> rgb(3 * width * height);
     FILE* f = render_main((int)args.size(), const_cast<char**>(args.data())) == 0 ? fopen(PICTURE, "rb") : nullptr;
     if (!f || fseek(f, -(long)rgb.size(), SEEK_END) != 0 || fread(rgb.data(), 1, rgb.size(), f) != rgb.size()) {
         std::puts("[fail] no picture");
@@ -59,7 +60,8 @@ static Seen follow(int x, int y, double R, double theta, double fov, int orders)
 
     // The orbit crosses the disk's plane at this angle and every half turn after it
     double leg = out.z > 0.0 ? std::atan2(out.z, -across.z) : std::atan2(-out.z, across.z);
-    for (double phi = 0.0;; leg = BH_PI_D) {
+    double phi = 0.0;
+    for (int order = 1;; ++order, leg = BH_PI_D) {
         const int n = (int)(leg / 0.005) + 1;
         const double h = leg / n;
         auto accel = [](double w) { return w * (3.0 * w - 1.0); };
@@ -76,12 +78,12 @@ static Seen follow(int x, int y, double R, double theta, double fov, int orders)
         phi += leg;
         const double r = 1.0 / u;
         s.unsure |= std::fabs(r / 6.0 - 1.0) < 2e-3 || std::fabs(r / 40.0 - 1.0) < 2e-3;
-        if (r > 6.0 && r < 40.0 && orders > 0) {
+        if (r > 6.0 && r < 40.0 && order <= orders) {
             // The photon travels toward the camera, and the disk circles toward +phi
             const double L = -b * (out.x * across.y - out.y * across.x);
             const double g = std::sqrt((1.0 - 3.0 / r) / f) / (1.0 - L * std::pow(r, -1.5));
             s.disk += 0.01 * GAIN * g * g * g / (r * r);
-            if (--orders == 0) return s;
+            if (order == orders) return s;
         }
     }
 }
@@ -259,9 +261,102 @@ static int check_refusals() {
     return wrong;
 }
 
+// The one pixel cases use sample zero. Its two offsets are both 0.1612764596939087.
+// The expected colors below are from independent radial and polar quadratures.
+static int check_boundaries(const char* mode) {
+    int wrong = 0;
+    auto pixel = [&](const char* name, std::vector<const char*> options, int r, int g, int b) {
+        options.insert(options.end(), {"--mode", mode});
+        const auto rgb = picture(options, 1, 1);
+        const int error = std::max({std::abs(rgb[0]-r), std::abs(rgb[1]-g), std::abs(rgb[2]-b)});
+        if (error > 1) {
+            ++wrong;
+            std::printf("[fail] %s (%s) got (%d,%d,%d), expected (%d,%d,%d)\n",
+                        name, mode, rgb[0], rgb[1], rgb[2], r, g, b);
+        }
+    };
+    pixel("camera above disk", {"--rcam","10","--theta","89.999","--fov","10"}, 54,47,38);
+    pixel("camera in disk", {"--rcam","10","--theta","90","--fov","10"}, 0,0,0);
+    pixel("camera below disk", {"--rcam","10","--theta","90.001","--fov","10"}, 0,0,0);
+    // The first equator crossing is in the gap at 5.119932 M. The second is at 7.510635 M.
+    pixel("direct", {"--theta","20","--fov","14","--bg","point","--bg-bright","0","--disk-max-orders","1"}, 43,43,43);
+    pixel("second order", {"--theta","20","--fov","14","--bg","point","--bg-bright","0","--disk-max-orders","2"}, 91,80,63);
+    // The separated radial integral turns at 3.0003171791 M, outside the photon sphere.
+    pixel("close escape", {"--rcam","38","--fov","16.863723754882812","--no-disk","--bg","point","--bg-bright","0"}, 43,43,43);
+    for (auto polar : {"0", "180"}) {
+        for (auto phi : {"0", "180"}) {
+            pixel("axial ring", {"--theta",polar,"--phi0",phi,"--fov","51.06688","--no-disk",
+                                 "--bg","point","--bg-sigma","0.005"}, 255,255,255);
+        }
+    }
+
+    const auto limit = picture({"--mode",mode,"--spin","0.9","--theta","90","--rcam","1","--no-disk"});
+    wrong += std::count_if(limit.begin(), limit.end(), [](unsigned char channel) { return channel != 0; });
+    // Compare every pixel with the known b^2 = 27 M^2 shadow at two distant cameras.
+    for (auto rcam : {"1000000", "50000000"}) {
+        const double R = 2 * std::atof(rcam);
+        const char* fov = R == 2e6 ? "0.0005" : "0.00001";
+        const auto rgb = picture({"--mode",mode,"--rcam",rcam,"--fov",fov,"--no-disk"});
+        const double scale = 2 * std::tan(std::atof(fov) * BH_PI_D / 360) / H;
+        for (int y=0; y<H; ++y) for (int x=0; x<W; ++x) {
+            const auto j = jitter(x,y,0);
+            const double tangent = scale * std::hypot(x+0.5+j.x-W/2.0, y+0.5+j.y-H/2.0);
+            const double b = R * std::sin(std::atan(tangent)) / std::sqrt(1-2/R);
+            const int i = 3*(y*W+x);
+            const bool black = rgb[i] == 0 && rgb[i+1] == 0 && rgb[i+2] == 0;
+            const bool failed = rgb[i] == 255 && rgb[i+1] == 0 && rgb[i+2] == 255;
+            wrong += failed || black != (b*b < 27);
+        }
+    }
+    // At spin 0.99999 the horizon comes before the next equator crossing.
+    pixel("near-extreme capture", {"--spin","0.99999","--fov","11"}, 0,0,0);
+    if (std::string(mode) == "balanced") {
+        // Static camera. The disk at 1.028502 M is outside the ISCO at 1.016167 M.
+        pixel("near-extreme disk", {"--spin","0.999999","--theta","120","--fov","9","--exposure","16"}, 120,105,83);
+    }
+    const auto hole = picture({"--mode",mode,"--spin","0.99999","--fov","7"}, 40, 25);
+    for (size_t i=0; i<hole.size(); i+=3)
+        wrong += hole[i] == 255 && hole[i+1] == 0 && hole[i+2] == 255;
+    std::printf("[picture] camera, disk order and horizon checks, %s: %d wrong\n", mode, wrong);
+    return wrong;
+}
+
+// Independently evaluate a single sample where the shadow or a disk edge
+// lies between adjacent representable fields of view. Other rows exercise
+// the accumulated light from rays that visit the equator many times.
+struct PixelCase {
+    const char *mode, *spin, *rcam, *fov, *orders, *gain, *phi, *sigma, *peak;
+    int expected[3];
+};
+#include "kerr_pixels.h"
+
+static int check_critical_pixels() {
+    int wrong = 0;
+    for (const auto& p : KERR_PIXELS) {
+        std::vector<const char*> args{
+            "--mode", p.mode, "--spin", p.spin, "--rcam", p.rcam, "--theta", "90",
+            "--fov", p.fov, "--disk-max-orders", p.orders, "--disk-gain", p.gain,
+            "--phi0", p.phi, "--bg", "point", "--bg-sigma", p.sigma, "--bg-bright", p.peak};
+        const auto rgb = picture(args, 3, 1);
+        int error = 0;
+        for (int channel = 0; channel < 3; ++channel)
+            error = std::max(error, std::abs(rgb[channel] - p.expected[channel]));
+        if (error > 1) {
+            ++wrong;
+            std::printf("[fail] %s spin %s fov %s order %s got (%d,%d,%d), expected (%d,%d,%d)\n",
+                        p.mode, p.spin, p.fov, p.orders, rgb[0], rgb[1], rgb[2],
+                        p.expected[0], p.expected[1], p.expected[2]);
+        }
+    }
+    std::printf("[picture] shadow edge and disk crossings, %zu samples, %d wrong\n",
+                sizeof(KERR_PIXELS) / sizeof(PixelCase), wrong);
+    return wrong;
+}
+
 int main() {
-    int wrong = check_refusals();
+    int wrong = check_refusals() + check_critical_pixels();
     for (const char* mode : {"balanced", "accurate"}) {
+        wrong += check_boundaries(mode);
         wrong += check_without_spin("50", "80", "0", "14", "1", "gradient", mode);
         wrong += check_without_spin("50", "130", "0", "40", "3", "gradient", mode);
         wrong += check_without_spin("50", "80", "0", "40", "0", "point", mode);

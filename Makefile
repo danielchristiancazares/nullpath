@@ -13,10 +13,15 @@ BH_NUM_RAYS ?= 4096
 FPS ?= 24
 OUT ?= out.mp4
 
+ifneq ($(findstring Windows,$(MAKE_HOST)),)
+OS ?= Windows_NT
+endif
 ifeq ($(OS),Windows_NT)
 EXEEXT := .exe
+PYTHON ?= python
 else
 EXEEXT :=
+PYTHON ?= python3
 endif
 
 BIN := bin
@@ -29,6 +34,7 @@ TEST_SKY := $(BIN)/bh_kerr_sky
 TEST_GEOKERR := $(BIN)/bh_kerr_geokerr
 TEST_PICTURE := $(BIN)/render_test
 TEST_PICTURE32 := $(BIN)/render_test32
+TEST_PICTURE_FAST := $(BIN)/render_test_fast
 RENDER := $(BIN)/render
 
 APP_EXE := $(APP)$(EXEEXT)
@@ -40,9 +46,10 @@ TEST_SKY_EXE := $(TEST_SKY)$(EXEEXT)
 TEST_GEOKERR_EXE := $(TEST_GEOKERR)$(EXEEXT)
 TEST_PICTURE_EXE := $(TEST_PICTURE)$(EXEEXT)
 TEST_PICTURE32_EXE := $(TEST_PICTURE32)$(EXEEXT)
+TEST_PICTURE_FAST_EXE := $(TEST_PICTURE_FAST)$(EXEEXT)
 RENDER_EXE := $(RENDER)$(EXEEXT)
 
-.PHONY: all app test run-test clean debug
+.PHONY: all app test run-test quick-test clean debug render render-run render-fast render-4k
 
 all: app test
 
@@ -143,15 +150,22 @@ endif
 test-picture: $(BIN)
 	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude tests/render_test.cu -o $(TEST_PICTURE)
 	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude -DBH_FP64_GEODESIC=0 tests/render_test.cu -o $(TEST_PICTURE32)
+	$(NVCC) -O3 -use_fast_math -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude tests/render_test.cu -o $(TEST_PICTURE_FAST)
 
 run-picture: test-picture
 ifeq ($(OS),Windows_NT)
 	@pwsh -NoProfile -Command "& '$(TEST_PICTURE_EXE)'"
 	@pwsh -NoProfile -Command "& '$(TEST_PICTURE32_EXE)'"
+	@pwsh -NoProfile -Command "& '$(TEST_PICTURE_FAST_EXE)'"
 else
 	./$(TEST_PICTURE_EXE)
 	./$(TEST_PICTURE32_EXE)
+	./$(TEST_PICTURE_FAST_EXE)
 endif
+
+.PHONY: run-cli
+run-cli: render-fast
+	$(PYTHON) -B tests/render_cli_test.py $(RENDER_EXE)
 
 clean:
 ifeq ($(OS),Windows_NT)
@@ -180,11 +194,13 @@ else
 	./$(RENDER_EXE) --out render_4k.ppm --w 3840 --h 2160 --fov 55 --mass 10 --rcam 50 --samples 2 --tile 256
 endif
 
-# Auto-detect SM via nvidia-smi (first GPU). Use: make auto
+# Query the GPU only when the caller requests automatic detection.
+ifneq ($(filter auto auto-render auto-app auto-test,$(MAKECMDGOALS)),)
 ifeq ($(OS),Windows_NT)
 SM_DETECTED := $(shell pwsh -NoProfile -Command "$$cap = (nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>$$null | Select-Object -First 1); if ($$cap) { ($$cap.Trim()).Replace('.', '') }")
 else
 SM_DETECTED := $(shell nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n1 | tr -d '.' )
+endif
 endif
 
 .PHONY: auto auto-render auto-app auto-test

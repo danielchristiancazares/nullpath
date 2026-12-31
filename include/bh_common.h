@@ -204,9 +204,9 @@ constexpr int BH_MAX_INTEGRATION_STEPS_DEFAULT = 10000;
 /**
  * @brief Default base step size for RK4 integration.
  *
- * This is the step in affine parameter lambda as a fraction of the radius:
- * h = h_base * r, for a photon of unit energy. render.cu shortens it near the
- * spin axis.
+ * The disk solver divides this value by a rate set by the photon's constants
+ * of motion to bound the step in backward Mino time. It can shorten the step
+ * near the horizon or to meet the error tolerance in accurate mode.
  */
 constexpr float BH_INTEGRATION_STEP_DEFAULT = 0.01f;
 

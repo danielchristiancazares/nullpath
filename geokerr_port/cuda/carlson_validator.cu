@@ -1,8 +1,8 @@
 /**
  * CUDA Carlson Elliptic Integral Validator
  * 
- * Loads test cases and reference data, runs CUDA implementations,
- * and validates results against FORTRAN reference with detailed statistics.
+ * Tests the CUDA integrals against independent reference values, their
+ * scaling laws and the exact values for equal arguments.
  */
 
 #include <cuda_runtime.h>
@@ -10,7 +10,7 @@
 #include <fstream>
 #include <vector>
 #include <string>
-#include <sstream>
+#include <stdexcept>
 #include <cmath>
 #include <iomanip>
 #include <map>
@@ -70,84 +70,90 @@ __global__ void validate_elliptic_kernel(
     }
 }
 
-/**
- * Load test cases from FORTRAN input file
- */
-std::vector<TestCase> load_input_cases(const std::string& filename) {
+static std::vector<TestCase> load_cases() {
+    std::ifstream inputs("../validation/test_data/elliptic_inputs.dat");
+    std::ifstream references("../validation/test_data/elliptic_reference.dat");
+    int count, reference_count;
+    if (!(inputs >> count) || count <= 0 || !(references >> reference_count) || reference_count != count) {
+        throw std::runtime_error("Cannot read matching Carlson case counts from ../validation/test_data");
+    }
+
     std::vector<TestCase> cases;
-    std::ifstream file(filename);
-    
-    if (!file.is_open()) {
-        std::cerr << "Error: Cannot open input file " << filename << std::endl;
-        return cases;
+    for (int i = 0; i < count; ++i) {
+        TestCase test;
+        std::string type;
+        double x, y, z, p;
+        if (!(inputs >> test.type >> test.x >> test.y >> test.z >> test.p) ||
+            !(references >> type >> x >> y >> z >> p >> test.reference_result) ||
+            !std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z) ||
+            !std::isfinite(p) || !std::isfinite(test.reference_result) ||
+            (type != "RF" && type != "RC" && type != "RD" && type != "RJ")) {
+            throw std::runtime_error("Invalid Carlson case " + std::to_string(i));
+        }
+        // The reference generator copies the arguments verbatim, even for very small inputs.
+        if (type != test.type || x != test.x || y != test.y || z != test.z || p != test.p) {
+            throw std::runtime_error("Mismatched Carlson arguments for case " + std::to_string(i));
+        }
+        cases.push_back(test);
     }
-    
-    int n_cases;
-    file >> n_cases;
-    
-    std::cout << "Loading " << n_cases << " test cases from " << filename << std::endl;
-    
-    for (int i = 0; i < n_cases; i++) {
-        TestCase tc;
-        file >> tc.type >> tc.x >> tc.y >> tc.z >> tc.p;
-        cases.push_back(tc);
+    if (!(inputs >> std::ws).eof() || !(references >> std::ws).eof()) {
+        throw std::runtime_error("Unexpected data after the last Carlson case");
     }
-    
-    file.close();
-    std::cout << "Loaded " << cases.size() << " test cases" << std::endl;
     return cases;
 }
 
-/**
- * Load reference results from FORTRAN output file
- */
-bool load_reference_results(const std::string& filename, std::vector<TestCase>& cases) {
-    std::ifstream file(filename);
-    
-    if (!file.is_open()) {
-        std::cerr << "Error: Cannot open reference file " << filename << std::endl;
-        return false;
+static void add_scaled_case(std::vector<TestCase>& cases, TestCase test, int n) {
+    // Multiplying every argument by 2^(2n) multiplies RF and RC by 2^(-n)
+    // and RD and RJ by 2^(-3n). Scale the independent references exactly.
+    int power = 1;
+    double minimum = 1.5e-38;
+    if (test.type == "RD") {
+        power = 3;
+        minimum = 1e-25;
+    } else if (test.type == "RJ") {
+        power = 3;
+        minimum = 2.5e-13;
     }
-    
-    int n_cases;
-    file >> n_cases;
-    
-    if (n_cases != cases.size()) {
-        std::cerr << "Error: Reference file has " << n_cases 
-                  << " cases but input has " << cases.size() << std::endl;
-        return false;
+
+    // New fixtures can already be near a bound. Keep all originals and
+    // add copies only when each nonzero argument stays in the safe range.
+    // RJ sets the smallest upper bound among the four integrals.
+    for (double* value : {&test.x, &test.y, &test.z, &test.p}) {
+        if (*value == 0.0) continue;
+        *value = std::ldexp(*value, 2 * n);
+        if (std::abs(*value) < minimum || std::abs(*value) > 9e11) return;
     }
-    
-    std::cout << "Loading reference results from " << filename << std::endl;
-    
-    for (int i = 0; i < n_cases; i++) {
-        std::string type;
-        double x, y, z, p, result;
-        file >> type >> x >> y >> z >> p >> result;
-        
-        // Verify this matches the input case
-        if (type != cases[i].type || 
-            fabs(x - cases[i].x) > 1e-15 ||
-            fabs(y - cases[i].y) > 1e-15 ||
-            fabs(z - cases[i].z) > 1e-15 ||
-            fabs(p - cases[i].p) > 1e-15) {
-            std::cerr << "Error: Case " << i << " mismatch between input and reference" << std::endl;
-            return false;
-        }
-        
-        cases[i].reference_result = result;
+    test.reference_result = std::ldexp(test.reference_result, -power * n);
+    cases.push_back(test);
+}
+
+static void add_scale_tests(std::vector<TestCase>& cases) {
+    const size_t count = cases.size();
+    for (size_t i = 0; i < count; ++i) {
+        const int small = cases[i].type == "RJ" ? -10 : cases[i].type == "RD" ? -23 : -32;
+        add_scaled_case(cases, cases[i], small);
+        add_scaled_case(cases, cases[i], 10);
     }
-    
-    file.close();
-    std::cout << "Loaded reference results for " << cases.size() << " cases" << std::endl;
-    return true;
+
+    // For equal positive arguments t the integrals reduce to t^(-1/2) or t^(-3/2).
+    cases.push_back({"RF", 1e-20, 1e-20, 1e-20, 0.0, 1e10});
+    cases.push_back({"RC", 1e-20, 1e-20, 0.0, 0.0, 1e10});
+    cases.push_back({"RD", 1e-12, 1e-12, 1e-12, 0.0, 1e18});
+    cases.push_back({"RJ", 1e-6, 1e-6, 1e-6, 1e-6, 1e9});
+
+    // A principal value with a large spread. Partial fractions give
+    // RJ(x,x,z,-1) = 3 (RC(z,-1) - RC(z,x)) / (1 + x).
+    const double x = std::ldexp(1.0, -39), z = std::ldexp(1.0, 36);
+    const double pole = std::asinh(std::sqrt(z)) / std::sqrt(z + 1.0);
+    const double regular = std::asinh(std::sqrt((z - x) / x)) / std::sqrt(z - x);
+    cases.push_back({"RJ", x, x, z, -1.0, 3.0 * (pole - regular) / (1.0 + x)});
 }
 
 /**
  * Analyze validation results and print statistics
  */
-bool analyze_results(const std::vector<TestCase>& cases,
-                     const std::vector<double>& cuda_results) {
+static int analyze_results(const std::vector<TestCase>& cases,
+                           const std::vector<double>& cuda_results) {
     
     std::cout << "\nVALIDATION ANALYSIS" << std::endl;
     std::cout << "==================" << std::endl;
@@ -168,14 +174,14 @@ bool analyze_results(const std::vector<TestCase>& cases,
         double ref = cases[i].reference_result;
         double cuda = cuda_results[i];
         
-        if (std::isnan(cuda)) {
+        if (!std::isfinite(cuda)) {
             failed_cases++;
             std::cout << "FAIL [" << i << "]: " << cases[i].type << " gave no number" << std::endl;
             continue;
         }
         
         double abs_error = fabs(cuda - ref);
-        double rel_error = (fabs(ref) > 1e-16) ? abs_error / fabs(ref) : abs_error;
+        double rel_error = ref == 0.0 ? abs_error : abs_error / fabs(ref);
         
         errors_by_type[cases[i].type].push_back(rel_error);
         counts_by_type[cases[i].type]++;
@@ -247,25 +253,22 @@ bool analyze_results(const std::vector<TestCase>& cases,
                   << ", max=" << std::scientific << std::setprecision(3) << max_error
                   << std::endl;
     }
-    return failed_cases == 0;
+    return failed_cases;
 }
 
 int main() {
     std::cout << "CUDA CARLSON ELLIPTIC INTEGRAL VALIDATOR" << std::endl;
     std::cout << "========================================" << std::endl;
     
-    // Load test cases
-    std::vector<TestCase> cases = load_input_cases("../validation/test_data/elliptic_inputs.dat");
-    if (cases.empty()) {
-        std::cerr << "Error: No test cases loaded" << std::endl;
+    std::vector<TestCase> cases;
+    try {
+        cases = load_cases();
+    } catch (const std::runtime_error& error) {
+        std::cerr << error.what() << '\n';
         return 1;
     }
-    
-    // Load reference results
-    if (!load_reference_results("../validation/test_data/elliptic_reference.dat", cases)) {
-        std::cerr << "Error: Failed to load reference results" << std::endl;
-        return 1;
-    }
+    std::cout << "Loaded " << cases.size() << " independent references\n";
+    add_scale_tests(cases);
     
     int n_cases = cases.size();
     
@@ -331,7 +334,7 @@ int main() {
     CUDA_CHECK(cudaMemcpy(cuda_results.data(), d_results, n_cases * sizeof(double), cudaMemcpyDeviceToHost));
     
     // Analyze and report results
-    const bool ok = analyze_results(cases, cuda_results);
+    const int failures = analyze_results(cases, cuda_results);
     
     // Cleanup
     cudaFree(d_types);
@@ -344,6 +347,6 @@ int main() {
     cudaEventDestroy(start);
     cudaEventDestroy(stop);
 
-    std::cout << (ok ? "\n[pass]" : "\n[fail]") << " Carlson integrals against proven values" << std::endl;
-    return ok ? 0 : 1;
+    std::cout << (failures ? "\n[fail]" : "\n[pass]") << " Carlson integrals against proven values" << std::endl;
+    return failures ? 1 : 0;
 }

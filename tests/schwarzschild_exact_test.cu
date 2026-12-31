@@ -96,7 +96,7 @@ int main() {
             wrong += std::isnan(o.alpha) != !g.escapes;
             angle = std::fmax(angle, std::isnan(o.dphi) ? INFINITY : std::fabs(o.dphi - g.dphi));
             if (g.escapes) angle = std::fmax(angle, std::isnan(o.alpha) ? INFINITY : std::fabs(o.alpha - g.alpha));
-            radius = std::fmax(radius, std::fabs(o.r_min / g.r_min - 1.0));
+            radius = std::fmax(radius, std::isfinite(o.r_min) ? std::fabs(o.r_min / g.r_min - 1.0) : INFINITY);
         }
         char line[200];
         std::snprintf(line, sizeof line, "%s FP64, %d proven rows: %d wrong fates, angle error %.1e rad (max %.0e), r_min error %.1e (max %.0e)",
@@ -149,6 +149,27 @@ int main() {
     }
     std::snprintf(line, sizeof line, "%d rays at M = 2^-40 ... 2^40: %d differ from M = 1", (int)b.size() * 6, moved);
     verdict(!moved, line);
+
+    // 5. Weak bending can be smaller than one double step at pi, so test alpha
+    // directly. References from 80-digit quadrature with M=1, u=u_turn sin(t):
+    // alpha = 2 integral_0^(pi/2) [(1-2 u_turn (sin(t)+1/(1+sin(t))))^-1/2 - 1] dt.
+    const struct { float b; double alpha; } weak[] = {
+        {10000.0f, 0.0004001178524081922}, {0x1p26f, 5.960464739129214e-8},
+        {0x1p40f, 3.637978807101458e-12}, {0x1p56f, 5.551115123125783e-17},
+        {0x1p118f, 1.2037062152420224e-35}
+    };
+    wrong = 0;
+    for (const auto& ray : weak) {
+        const auto orbit = schwarzschild_orbit(1.0, ray.b);
+        const Table stored = run_kernel(1.0f, {ray.b});
+        if (!(std::fabs(orbit.alpha / ray.alpha - 1.0) <= 1e-15) ||
+            steps(stored.alpha[0], (float)ray.alpha) > FLOAT_TOL) {
+            std::printf("  b/M=%.9g, expected alpha=%.17g, CPU=%.17g, table=%.9g\n",
+                        ray.b, ray.alpha, orbit.alpha, stored.alpha[0]);
+            ++wrong;
+        }
+    }
+    verdict(wrong == 0, "weak bending at b/M up to 2^118 on CPU and in the GPU table");
 
     std::puts(failed ? "[FAIL] schwarzschild_exact_test" : "[pass] schwarzschild_exact_test");
     return failed ? 1 : 0;
