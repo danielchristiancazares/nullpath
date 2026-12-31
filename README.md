@@ -1,81 +1,160 @@
-# NullPath — CUDA/C++ Null‑Geodesic Tracer and Renderer
+# NullPath
 
-NullPath is a CUDA/C++ prototype that integrates photon paths (null geodesics) in curved spacetime and renders black‑hole imagery. It includes an RK4 integrator, precomputed deflection/bending tables, a thin‑disk renderer with progressive accumulation, and tests. Black holes without spin (Schwarzschild) and with spin (Kerr) are both checked against proven values, and against the original GeoKerr code.
+NullPath uses CUDA C++17 to trace light around rotating (Kerr) and nonrotating (Schwarzschild) black holes on NVIDIA GPUs. Render a thin accretion disk, watch a star form an Einstein ring or measure how far light bends.
+
+[Quickstart](#quickstart) · [Colab](#run-on-colab) · [Camera and disk](#camera-and-disk) · [Video](#frame-sequences) · [Tests](#test-the-physics) · [Solvers](#explore-the-solvers)
+
+![A bright crescent on the left and a thin arc of light around a black hole, seen just above the disk](docs/kerr-disk.png)
+
+*The camera looks across the disk from 10° above its plane. Gravity bends light from the far side over the shadow. Gas moving toward the camera makes the left side brighter.*
 
 ## Quickstart
 
-- Build renderer: `make render-fast`
-- Render a still: `./bin/render --w 1280 --h 720 --samples 4 --theta 80 --disk-gain 800 --tonemap reinhard --out frame.ppm`
-- Kerr preview: `./bin/render --spin 0.9 --w 1920 --h 1080 --samples 4 --spp-total 16 --checkpoint-every 4 --theta 80 --disk-gain 800 --tonemap reinhard --out kerr.ppm`
-- Tone mapping (recommended): `./bin/render --tonemap reinhard --gamma 2.2 --exposure 0.7 --out frame_tm.ppm`
-- Einstein ring demo (point source at infinity):
-  `./bin/render --bg point --bg-sigma 0.3 --bg-bright 6 --no-disk --theta 80 --fov 55 --tonemap reinhard --gamma 2.2 --exposure 0.7 --out ring_demo.ppm`
-- Run the tests with `make quick-test run-exact run-derivs run-capture run-sky run-geokerr run-picture run-cli`. Set `BH_NUM_RAYS` to choose the sample count for `quick-test`.
-- Build app: `make app`
-- Run demo: `./bin/nullpath`
+Install the NVIDIA driver, the [CUDA Toolkit](https://developer.nvidia.com/cuda/toolkit) with `nvcc`, GNU Make and a compatible C++17 compiler.
 
-`make run-picture` checks the camera, disk, shadow and sky with FP64, FP32 and CUDA fast math. It checks 18 individual pixels near the shadow and disk edges. To regenerate their expected colors, install Python's `python-flint` package and run `python tools/make_kerr_pixels.py`. The picture tests use the supplied colors and need no Python packages. `make run-cli` uses Python 3 to check argument handling, sample counts, frame names and diagnostics in the fast math build.
+- On [Linux](https://docs.nvidia.com/cuda/cuda-installation-guide-linux/index.html), use GCC.
+- On [Windows](https://docs.nvidia.com/cuda/cuda-installation-guide-microsoft-windows/index.html), open a Visual Studio Developer PowerShell with `cl.exe`, `make` and PowerShell 7 (`pwsh`) on the path.
 
-Example demo output (varies by GPU):
-```
-NullPath — CUDA null-geodesic tracer (Schwarzschild)
-====================================================
-Using GPU: NVIDIA ...
-CUDA Cores (approx): ~...
-Global Memory: ... GB
-Precomputing 100000 geodesics for black hole mass 10.00...
-Precomputation took 1234 ms
-Results for mass 10.00 solar masses:
-Escaped rays: ... (...%)
-Captured rays: ... (...%)
+Run these commands from the repository root in Bash or PowerShell.
+
+```sh
+make auto-render
+./bin/render --spin 0.9 --theta 80 --fov 16 --samples 4 --disk-max-orders 3 --disk-gain 800 --tonemap reinhard
 ```
 
-GeoKerr note
-- `make run-geokerr` compares the shadow and the sky with the original GeoKerr (Dexter & Agol 2009) for 384 photons around holes with spin 0 to 0.99. All have the same fate, and the points of the sky agree to 3e-8 rad.
-- Impact parameter conventions sometimes differ. NullPath uses `b = L/E` with lengths in geometric units. For Schwarzschild (mass `M`, Schwarzschild radius `Rs=2M`):
-  - Critical impact parameter: `b_crit = 3√3 M = (3√3/2) Rs`.
-  - Photon sphere: `r_ph = 3M = 1.5 Rs`.
-- When comparing with GeoKerr (which reports in `M` units via `ξ = Lz/E`), divide any length by `M`. The sanity test prints both `b` and `b/M` for cross‑checks.
+Look for `Wrote render.ppm`. The renderer writes a 1280 × 720 binary PPM image (P6, 8 bits per channel). To open it in a browser, convert it to PNG with FFmpeg.
 
-## Citations & References (with arXiv IDs where available)
-- Bardeen, Press, Teukolsky (1972), “Rotating Black Holes: Locally Nonrotating Frames, Energy Extraction, and Scalar Synchrotron Radiation,” ApJ 178, 347. Classic LNRF and circular orbits in Kerr. (no arXiv; ADS bibcode 1972ApJ...178..347B)
-- Chandrasekhar (1983), The Mathematical Theory of Black Holes, Oxford. Canonical text for Kerr/Schwarzschild geodesics. (no arXiv)
-- Luminet (1979), “Image of a spherical black hole with thin accretion disk,” A&A 75, 228–235. Thin‑disk appearance; Doppler beaming. (no arXiv; ADS 1979A&A....75..228L)
-- Misner, Thorne, Wheeler (1973), Gravitation, Freeman. Hamiltonian geodesics H = ½ g^{μν}p_μ p_ν; conserved quantities. (no arXiv)
-- Lindquist (1966), “Relativistic Transport Theory,” Ann. Phys. 37, 487. Invariance of I_ν/ν³ ⇒ I_obs = g³ I_em. (no arXiv)
-- Teo (2020), “Spherical photon orbits around a Kerr black hole,” Gen. Rel. Grav. 52, 5. arXiv:2007.04022 — practical formulas for Kerr photon orbits.
-- Perlick & Tsupko (2021), “Calculating black hole shadows: Review,” Phys. Rep. 947, 1–39. arXiv:2105.07101 — comprehensive review of lensing/shadows in Kerr/Schwarzschild.
-- Gralla & Lupsasca (2019), “Null geodesics of the Kerr exterior,” Phys. Rev. D 101, 044032. arXiv:1910.12881 — geodesic structure and photon rings; see also arXiv:1910.12873.
-- Takahashi (2004), “Shapes and positions of black hole shadows...,” ApJ 611, 996. arXiv:astro-ph/0405099 — observational aspects tied to lensing/shadows.
-- Kerr metric (Boyer–Lindquist): Σ=r²+a²cos²θ, Δ=r²−2Mr+a², A=(r²+a²)²−a²Δ sin²θ; g^{tt}=−A/(ΣΔ), g^{tφ}=−2aMr/(ΣΔ), g^{φφ}=(Δ−a² sin²θ)/(ΣΔ sin²θ), g^{rr}=Δ/Σ, g^{θθ}=1/Σ. We use these with analytic ∂g^{μν}/∂(r,θ) for the Hamiltonian integrator.
-- Schwarzschild null turning point: for b≡L/E, r_min solves b² = r³/(r−2M); photon sphere r=3M, critical impact b_crit=3√3 M.
+```sh
+ffmpeg -i render.ppm -frames:v 1 -update 1 disk.png
+```
 
-Notes
-- `deflection_angles` stores the total angle Δφ. For rays that escape, `bending_angles` stores Δφ − π. At |b| ≥ 10,000 M the solver computes the bend directly so it survives even when Δφ rounds to π.
-- Units: geometric (G=c=1). Rs=2M, so r_ph=1.5 Rs and b_crit=(3√3/2)Rs.
-- Mass: the renderer works in units of M, and in those units every mass looks the same. `--mass` is accepted but does not change the picture.
-- Options: the renderer stops with an error at an option it does not know or a value it cannot read. A value follows after a space: `--spin 0.9`, not `--spin=0.9`.
-- When `--frames` exceeds one, `--outpat` takes one integer field such as `frame_%05d.ppm`. Numbering starts at zero. Use `%%` for a literal percent sign.
+**GPU architecture.** `make auto-render` reads the first GPU's [compute capability](https://developer.nvidia.com/cuda/gpus) from `nvidia-smi` and falls back to `SM=89`. For an A100 (8.0), run `make SM=80 render`. Use `SM=89` for an L4 or `SM=90` for an H100. `SM` sets the compiler target. The renderer always runs on CUDA device 0.
 
-### Camera and Diagnostics
+<details>
+<summary>Reproduce the 4K view above with 64 samples per pixel</summary>
 
-- `--rcam` sets the camera radius in Schwarzschild radii (Rs). The camera must lie outside the horizon. `--theta` runs from 0° at the north pole through 90° at the equator to 180° at the south pole.
-- `--mode balanced` (the default) and `--mode fast` use a static camera outside the ergosphere. At the static limit and inside the ergosphere, the camera follows a zero angular momentum observer (ZAMO). `--mode accurate` always uses a ZAMO. In FP64 it also uses adaptive steps for captured rays that can intersect the disk.
-- For escaping rays, the renderer finds the closest approach and solves for each equatorial crossing and the sky direction in FP64. For captured rays, it follows the inward motion until the ray passes the inner edge or reaches the requested crossing count.
-- `--check-invariants` reports the largest absolute Hamiltonian and relative errors in energy and axial angular momentum at each checkpoint. Each disk step means one accepted integration step for a captured ray or one evaluated equatorial crossing for an escaping ray. `camera only` means no ray took a disk step. The report excludes the final sky direction. Accurate mode enables it automatically.
-- If the renderer cannot finish tracing a ray, it marks that sample magenta and reports the count for the frame. Averaging samples can hide the color in the final image.
+```sh
+./bin/render --mode accurate --w 3840 --h 2160 --fov 16 --spin 0.9 --theta 80 --samples 4 --spp-total 64 --disk-max-orders 3 --disk-gain 800 --tonemap reinhard --tile 256 --out disk-4k.ppm
+```
 
-### Output Mapping Controls
-- `--exposure EV` sets exposure in EV stops (scale = 2^EV). Default `0`.
-- `--gamma G` applies display gamma; default `2.2` (sRGB-like). Use `1.0` to keep linear.
-- `--tonemap {none|reinhard}` enables highlight rolloff before quantization. Default `none`.
+The preview shows a smaller copy of this image. The quickstart uses four samples per pixel and the default observer. See [how the observer changes the view](#choose-the-observer).
 
-### Background Controls
-- `--bg {gradient|point}` selects the sky, which is seen through the bent light around the hole. Default `gradient`, with a bright band in the plane of the disk. `point` is one star straight behind the hole, seen as an Einstein ring. The star stays put, so the ring breaks up when `--phi0` or `--turns` moves the camera.
-- `--bg-sigma deg` angular width (degrees) of the point source Gaussian. Typical 0.2–1.0.
-- `--bg-bright x` peak brightness scale of the point source (before tone mapping). Typical 3–10.
+</details>
 
-### Disk Controls
-- The disk turns toward +phi and reaches from the last stable orbit to 40 M. That orbit follows the spin: 6 M without spin, 2.3 M at `--spin 0.9`, 8.7 M at `--spin -0.9` (a hole turning against the disk).
-- `--disk-max-orders N` considers the first N crossings of the equatorial plane after the ray leaves the camera. Crossings through the central gap or beyond 40 M count but add no disk light. The default `1` shows the direct image. Zero disables disk emission. Try `2` or `3` for higher orders.
-- `--disk-gain x` scales disk brightness. At the default `1` the disk is nearly black next to the sky; about `800` with `--tonemap reinhard` shows it well. `--no-disk` disables disk shading entirely.
+## Run on Colab
+
+Run `git archive -o nullpath.zip HEAD` from the repository root to package the last commit. Upload the ZIP to the Files panel in a Colab GPU runtime. Paste this cell into the notebook. For GPUs other than the A100, adjust `SM` as above.
+
+```python
+!unzip -qo /content/nullpath.zip -d /content/nullpath
+%cd /content/nullpath
+!make SM=80 render
+!./bin/render --spin 0.9 --theta 80 --fov 16 --samples 4 --disk-max-orders 3 --disk-gain 800 --tonemap reinhard
+
+from PIL import Image
+Image.open("render.ppm")
+```
+
+## Camera and disk
+
+Separate each option from its value with a space, as in `--spin 0.9`. Angles use degrees. In geometric units (`G = c = 1`), the Schwarzschild radius is `Rs = 2M`, where M is the black hole mass. The default camera sits at 50 Rs, or 100 M.
+
+| Default setting | What it controls |
+| --- | --- |
+| `--spin 0` | Set `a/M` strictly between −1 and 1. Negative spin opposes the disk's rotation. |
+| `--rcam 50` | Set the camera radius in **Rs**. Keep it outside the horizon. |
+| `--theta 90` | View from the north pole at 0°, the disk plane at 90° or the south pole at 180°. |
+| `--fov 50` | Set the vertical field of view, `0° < fov < 179°`. Reduce it to zoom in. |
+| `--mass 10` | Set a positive mass. All lengths scale with M, so the pixels stay the same. |
+| `--disk-gain 1` | Scale disk brightness. If the disk looks dark, try `800` with `--tonemap reinhard`. |
+| `--disk-max-orders 1` | Consider the first N crossings of the disk plane. Try `3` to see extra arcs. |
+| `--bg gradient` | Show a bright band along the equator. Use `point` for a single star. |
+| `--bg-sigma 1` | Set the star's Gaussian width in degrees. |
+| `--bg-bright 3` | Set the star's peak brightness. |
+
+**Where do the extra arcs come from?** As the renderer traces light backward from the camera, it counts every crossing of the equatorial plane. The disk extends from the innermost stable circular orbit to 40 M. Within those limits, the renderer adds light at each crossing in proportion to `g³ / r²`, where `g` is the [ratio of observed to emitted photon energy](docs/ARCHITECTURE.md#brightness) and `r` is the radius in M.
+
+[One test ray](tests/render_test.cu) crosses the plane at 5.12 M and 7.51 M. At zero spin the disk starts at 6 M, so the first crossing falls in the gap. With `--disk-max-orders 2`, the second crossing adds disk light. To hide the disk entirely, use `--no-disk` or `--disk-max-orders 0`.
+
+### Choose the observer
+
+- `--mode balanced` (default) and `--mode fast` use a static camera outside the ergosphere. At the static limit and inside the ergosphere they use a zero angular momentum observer (ZAMO). Both use fixed steps for captured rays.
+- `--mode accurate` always uses a ZAMO. It enables diagnostics and uses adaptive steps for captured rays in the default double precision build.
+
+**Changing the observer can shift the shadow.** To inspect a specific view, keep the same mode and add `--check-invariants`. All modes solve escaping trajectories in double precision.
+
+### Image quality and checkpoints
+
+| Default setting | What it controls |
+| --- | --- |
+| `--w 1280`, `--h 720` | Set width and height in pixels. Short forms are `-w` and `-h`. |
+| `--out render.ppm` | Choose the path for a single image. Create its parent directory first. |
+| `--samples 1` | Trace up to this many rays per pixel per pass. Short form is `-s`. |
+| `--spp-total 0` | Set the total samples per pixel for each frame. Zero means one pass. |
+| `--checkpoint-every 0` | Write the image every N passes. Zero writes only the final image. |
+| `--tile 128` | Process this many rows at once. Reduce it to use less GPU memory. |
+| `--exposure 0` | Adjust brightness in stops. `1` doubles the light before tone mapping. |
+| `--tonemap none` | Use `reinhard` to compress bright highlights. |
+| `--gamma 2.2` | Apply display gamma after tone mapping. Use `1` with `--tonemap none` for linear output. |
+
+For example, `--samples 4 --spp-total 18 --checkpoint-every 2` writes the image at 8, 16 and 18 samples per pixel. Each checkpoint replaces the same file with the average so far. A new run starts from zero.
+
+## Frame sequences
+
+The disk and gradient sky are symmetric around the spin axis, so orbiting the camera can produce identical frames. This example uses a fixed star instead. Over four seconds, the camera moves into alignment with the star and back out again.
+
+```sh
+./bin/render --w 640 --h 360 --no-disk --bg point --bg-sigma 0.3 --samples 4 --phi0 -9 --turns 0.05 --frames 96 --outpat "ring_%04d.ppm"
+make encode PAT=ring_%04d.ppm FPS=24 OUT=ring.mp4
+```
+
+`--phi0` sets the starting azimuth (default 0°) and `--turns` sets the number of revolutions (default 1). Here the camera starts at −9° and advances 0.1875° per frame. **Frame 48** shows the Einstein ring at 0°. The encoder uses FFmpeg with `libx264`.
+
+When `--frames` exceeds its default of one, `--outpat` replaces `--out`. The default pattern is `frame_%05d.ppm`. Use one integer field, such as `%04d`, and `%%` for a literal percent sign. Numbering starts at zero.
+
+## Test the physics
+
+Set `SM` for your GPU. The example targets an A100. The first command runs on the CPU after compilation with `nvcc`. The second needs a GPU and Python 3.
+
+```sh
+make SM=80 run-derivs run-capture run-sky run-geokerr
+make SM=80 quick-test run-exact run-picture run-cli
+```
+
+| Target | What it checks |
+| --- | --- |
+| `run-derivs`, `run-capture`, `run-sky` | Metric derivatives, photon capture near the shadow and sky directions against independent calculations. |
+| `run-geokerr` | Capture and sky direction against stored answers from the original Fortran GeoKerr. Expect 384 rays, 96 captures and `0 wrong`. The test needs no Fortran compiler. |
+| `quick-test`, `run-exact` | Schwarzschild radii, capture, deflection and weak bending. Set `BH_NUM_RAYS` to change the sample count for `quick-test`. |
+| `run-picture` | Rendered pixels, including [18 cases near the shadow and disk edges](tools/make_kerr_pixels.py). The test runs with double and single precision for captured rays and again with CUDA fast math. |
+| `run-cli` | Arguments, frame names, partial tiles, sample counts and diagnostics. It rebuilds the renderer with CUDA fast math. |
+
+`make test` only builds the Schwarzschild sanity test. `make render-fast` enables CUDA fast math at compile time, independently of `--mode fast`. After `run-cli`, rebuild with `make SM=80 render` on an A100 to restore standard math.
+
+The picture tests use the supplied colors. To regenerate them, install `python-flint` and run `python tools/make_kerr_pixels.py`.
+
+### Read the diagnostics
+
+`--check-invariants` reports the largest absolute Hamiltonian (ideally zero for light) and the largest relative errors in energy and axial angular momentum at each checkpoint.
+
+- `camera and disk` includes the camera, accepted steps for captured rays and equatorial crossings for escaping rays. `camera only` means no disk step ran.
+- The solver carries energy as a constant, so zero energy drift is expected. Use `run-sky` to check the final sky direction separately.
+- If a ray cannot finish, the renderer marks that sample magenta. Averaging can hide the color, so check the warning count after each frame.
+
+## Explore the solvers
+
+The **[Kerr renderer](render.cu)** uses the [Kerr equations](include/bh_kerr.h) even at zero spin. The [architecture guide](docs/ARCHITECTURE.md#integrator-design) explains how it finds the closest approach, disk crossings and sky direction.
+
+The **[Schwarzschild demo](schwarzschild_blackhole.cu)** counts how many of 100,000 rays escape. Run `make SM=80 app` on an A100, then `./bin/nullpath`. Set `BH_B_MIN_RS` and `BH_B_MAX_RS` to choose a range of impact parameters in Rs.
+
+The photon sphere lies at 3 M. The impact parameter `b = L/E` has a critical value of 3√3 M. For escaping rays the solver stores the swept angle Δφ and the bend Δφ − π separately. This preserves small bends even when Δφ rounds to π.
+
+The **[experimental GeoKerr port](geokerr_port/README.md)** runs independently of the renderer. Its [accuracy study](geokerr_port/validation/README.md#independent-accuracy-study) checks CUDA and the original Fortran against numerical solutions of Hamilton's equations for 56 rays. The [A100 results](geokerr_port/validation/README.md#a100-results) distinguish comparisons at fixed affine time from those at fixed radius.
+
+## References
+
+If you use the original GeoKerr routines, cite [Dexter and Agol (2009)](https://arxiv.org/abs/0903.0620).
+
+- **Photon paths.** Gralla and Lupsasca describe [null geodesics in Kerr spacetime](https://arxiv.org/abs/1910.12881) and [gravitational lensing](https://arxiv.org/abs/1910.12873). Teo studies [spherical orbits](https://arxiv.org/abs/2007.04022).
+- **Black hole shadows.** Perlick and Tsupko review [how to calculate the shadow](https://arxiv.org/abs/2105.07101). Takahashi examines [how spin affects its shape and position](https://arxiv.org/abs/astro-ph/0405099).
+- **Disk light.** Lindquist describes [relativistic radiative transfer](https://www.sciencedirect.com/science/article/pii/0003491666902077). The [architecture guide](docs/ARCHITECTURE.md#references) lists further reading on disk images, circular orbits and observer frames.

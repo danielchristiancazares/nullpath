@@ -24,6 +24,9 @@ render.ppm
 render_*.ppm
 kerr_*.ppm
 
+# Keep the example shown in the README.
+!/docs/kerr-disk.png
+
 # Profiles and logs
 profile*
 *.qdrep
