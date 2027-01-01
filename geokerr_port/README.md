@@ -93,13 +93,15 @@ The [endpoint solver](cuda/geokerr_complete.cu) separates the motion using Mino 
 
 For a ray that turns, the solver finds the one radial zero the photon can reach. The slope and curvature there set the scale of a change of variable that removes the singularity. On a return, the solver integrates the interval that the photon traverses twice just once and doubles its contribution. It uses the same quadrature points for Mino time, azimuth, coordinate time and affine distance.
 
-The polar phase determines latitude and turn counts. Carlson’s symmetric integrals give the initial phase and the polar contributions to azimuth and affine distance. A prescribed latitude fixes the phase first. The solver then uses bracketed Newton steps in the new radial variable to locate the event. See [the derivation and A100 measurements](../docs/KERR_ENDPOINTS.md) for the numerical method and its limits.
+The solver follows the polar phase through each latitude turn. It calculates the rapid change in azimuth near the axis as the angle around an ellipse. The remaining rates stay finite as L approaches zero. A prescribed latitude fixes the phase first. On an orbit with a radial turn, the solver then doubles the time from the turn using the tangent formula for a cubic. The radial integrals give an independent check on the event time.
 
-The [affine sampler](cuda/geokerr_affine.cuh) advances signed velocities through both kinds of turn and retains the rounding residual of each operation. The [renderer](../render.cu) uses its own camera and disk solver for images. Both paths check capture and sky coordinates against the same independent values.
+The [affine sampler](cuda/geokerr_affine.cuh) uses the Biermann–Weierstrass formula to advance both coordinates and their signed velocities in Mino time. Four CUDA threads share the quadrature for each requested sample. The sampler corrects the final step to land at the requested affine time. The [renderer](../render.cu) uses a separate solver for images.
 
 ## Verification
 
 From the root, `make SM=80 run-trajectories` checks Carlson integrals, the eight radial classes, the camera grid, branch selection, latitude crossings and affine samples. `make SM=80 run-geokerr` runs the renderer’s camera checks on the CPU after compilation.
+
+Run `make -C geokerr_port SM=80 benchmark` to time seven batches on an A100. The program reports time in the CUDA kernel and time for the entire host call separately. See [the equations, measurements and accuracy comparisons](../docs/KERR_ENDPOINTS.md).
 
 The [validation guide](validation/README.md) explains the independent calculations and the 56 ray study. To regenerate the camera and elliptic values, install `python-flint` and run `make -C geokerr_port SM=80 reference-data`. This replaces the fixtures under `validation/test_data/`.
 

@@ -61,14 +61,11 @@ $(LIBGKVAL_VALIDATOR): $(VALIDATOR_OBJS) $(LIBGKVAL_CORE)
 native: $(REFERENCE_TEST)
 	./$(REFERENCE_TEST)
 
-$(GKVAL_CLI): $(CLI_OBJS) $(LIBGKVAL_VALIDATOR) $(LIBGKVAL_CORE) $(BUILD_DIR)/geokerr_complete.o $(BUILD_DIR)/carlson_elliptic.o
+$(GKVAL_CLI): $(CLI_OBJS) $(LIBGKVAL_VALIDATOR) $(LIBGKVAL_CORE) $(BUILD_DIR)/geokerr_complete.o
 	$(NVCC) $(NVFLAGS) -o $@ $(filter %.o,$^) $(filter %.a,$^) $(LDFLAGS)
 
 # CUDA object compilation
 $(BUILD_DIR)/geokerr_complete.o: ../cuda/geokerr_complete.cu ../cuda/nullpath.h ../cuda/geokerr_motion.cuh ../cuda/geokerr_affine.cuh | $(BUILD_DIR)
-	$(NVCC) $(NVFLAGS) -dc $< -o $@
-
-$(BUILD_DIR)/carlson_elliptic.o: ../cuda/carlson_elliptic.cu | $(BUILD_DIR)
 	$(NVCC) $(NVFLAGS) -dc $< -o $@
 
 # Object file compilation

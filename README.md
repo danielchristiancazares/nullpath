@@ -162,6 +162,8 @@ The picture tests use the supplied colors. To regenerate them, install `python-f
 
 The **[CUDA trajectory solver](geokerr_port/cuda/nullpath.h)** returns Mino time, latitude, unwrapped azimuth, coordinate time, affine distance and turn counts. The [accuracy study](geokerr_port/validation/README.md#independent-accuracy-study) compares 56 rays with independent solutions of Hamilton’s equations at fixed radius and at fixed affine time.
 
+Run `make -C geokerr_port SM=80 benchmark` on an A100 to measure the CUDA kernels and complete host calls. The [numerical guide](docs/KERR_ENDPOINTS.md) explains the equations and compares timings and errors.
+
 The **[Kerr renderer](render.cu)** uses the [Kerr equations](include/bh_kerr.h) even at zero spin. The [architecture guide](docs/ARCHITECTURE.md#integrator-design) explains how it finds the closest approach, disk crossings and sky direction.
 
 The **[Schwarzschild demo](schwarzschild_blackhole.cu)** counts how many of 100,000 rays escape. Run `make SM=80 app` on an A100, then `./bin/nullpath`. Set `BH_B_MIN_RS` and `BH_B_MAX_RS` to choose a range of impact parameters in Rs.

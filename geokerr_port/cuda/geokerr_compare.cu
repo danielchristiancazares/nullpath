@@ -160,6 +160,111 @@ static int check_stream() {
     return 0;
 }
 
+// Canonical Hamiltonian integration in affine time, repeated at 70
+// and 84 decimal digits. The two plunges and two returns use the
+// closest binary64 Carter constants on each side of capture. Their
+// times are rounded before integration, not prescribed radii.
+static int check_sensitive_samples() {
+    struct Point {
+        double u0, mu0, a, L, Q, time;
+        double u, mu, t, phi;
+    };
+    const Point points[] = {
+        {.04, .96, .9, 1e-14, 56, 37, .08164465504094982, -.9630692044969977, 46.47835507903317,
+         3.269929344212583},
+        {.04, .96, .9, -1e-8, 56, 37, .08164465505141967, -.9630692043631667, 46.47835508122609,
+         -3.0132559626835267},
+        // A narrow vortical cone stays close to the axis for the whole path.
+        {.05, .9999999999999999, .9, 3.3306690738754695e-17, -.8099999999999998, 18, .5000000000000003,
+         .9999999999999999, 26.137200578010916, .5970104833701487},
+        {.035, .25, 0, 2, std::nextafter(23., 0.), 91.6334860031205, .4799999999999986, -.37352058764145696,
+         229.37333953519874, 37.975719542112934},
+        {.035, .25, 0, 2, std::nextafter(23., 24.), 108.89229346982829, .060000000000000005, -.9221375068211066,
+         246.29415116210905, 39.2685926697545},
+        {.035, .25, .9, -1.8, std::nextafter(27., 0.), 97.04300676421758, .47999999999999987, .9011703852634877,
+         237.53575035169206, -28.206386564689463},
+        {.035, .25, .9, -1.8, std::nextafter(27., 28.), 114.60892429856652, .06000000000000002,
+         .6333573761050346, 257.7445616162886, -30.942936683364806},
+        // Radial Schwarzschild at the last binary64 time outside the horizon.
+        {.01, 0, 0, 0, 0, std::nextafter(98., 0.), .49999999999999695, 0, 171.25625842874393, 0}};
+    int errors = 0;
+    for (const auto& p : points) {
+        double u, mu, t, phi, affine;
+        if (geokerr_complete_stream_cuda(p.u0, .1, p.mu0, p.a, p.L, p.Q, p.time, 0, 1, &u, &mu, &t, &phi,
+                                         &affine) ||
+            affine != p.time || !within_two_ulps(u, p.u) || !within_two_ulps(mu, p.mu) ||
+            !within_two_ulps(t, p.t) || !within_two_ulps(phi, p.phi)) {
+            std::printf("[fail] affine time %.17g, L %.17g, Q %.17g\n", p.time, p.L, p.Q);
+            ++errors;
+        }
+    }
+    // The last group in the launch has only one sample. Check every
+    // requested time independently using r(lambda) = 16 - lambda.
+    constexpr int n = 33;
+    double u[n], mu[n], t[n], phi[n], affine[n];
+    if (geokerr_complete_stream_cuda(.0625, .1, 0, 0, 0, 0, 1, .25, n, u, mu, t, phi, affine)) return 1;
+    for (int i = 0; i < n; ++i) {
+        const double time = 1 + .25 * i;
+        if (affine[i] != time || u[i] != 1 / (16 - time) || mu[i] != 0 || phi[i] != 0 ||
+            !within_two_ulps(t[i], time - 2 * std::log1p(-time / 14)))
+            ++errors;
+    }
+    if (geokerr_complete_stream_cuda(.01, .1, 0, 0, 0, 0, 98, 0, 1, u, mu, t, phi, affine) != -4) ++errors;
+    std::printf("Affine samples near the axis, capture and horizon: %d wrong\n", errors);
+    return errors;
+}
+
+// Independent quadrature in u or sqrt(u_turn-u) and Jacobi addition
+// for the angle. The last two Q values are adjacent at the largest
+// binary64 spin below one. They give opposite sides of the shadow.
+static int check_sensitive_endpoints() {
+    const double spin = std::nextafter(1., 0.);
+    const Ray rays[] = {
+        {.04, .08, .96, .9, 1e-8, 56, 1, -1, Branch::AfterTurn},
+        {.04, .08, .96, .9, -1e-8, 56, 1, -1, Branch::AfterTurn},
+        {.01, .62, .999, .95, 1e-8, -.1, 1, 1, Branch::Direct},
+        {.01, .62, .5, .95, .1, 1e-40, 1, -1, Branch::Direct},
+        {.01, .62, .5, .95, .1, -1e-40, 1, -1, Branch::Direct},
+        {.05, .5, .9999999999999999, .9, 3.3306690738754695e-17, -.8099999999999998, 1, -1, Branch::Direct},
+        {.035, .06, .1, spin, 2.0000000091848977, 2.620065943516228, 1, -1, Branch::AfterTurn},
+        {.035, .999999968374458, .1, spin, 2.0000000091848977, 2.6200659435162277, 1, -1, Branch::Direct}};
+    const Endpoint expected[] = {{Orbit::OuterQuartic, 1, 1, .4187928249659294, -.9589691373643734,
+                                  3.270268930816196, 46.83938239103107, 37.302959556812986},
+                                 {Orbit::OuterQuartic, 1, 1, .4187928251230072, -.9589691370289084,
+                                  -3.0129163763077242, 46.83938239994444, 37.30295956059908},
+                                 {Orbit::MixedQuartic, 0, 1, .55631916641306, .9060281165558212,
+                                  4.334908539259178, 112.63198283456474, 98.46590320009385},
+                                 {Orbit::MixedQuartic, 0, 0, .5612696928361853, .30787562149186787,
+                                  1.2542072192883311, 112.27064343836885, 98.11342956106066},
+                                 {Orbit::MixedQuartic, 0, 0, .5612696928361853, .30787562149186787,
+                                  1.2542072192883311, 112.27064343836885, 98.11342956106066},
+                                 {Orbit::ComplexQuartic, 0, 1, .4198714047562368, .9999999999999999,
+                                  .5970104833701476, 26.13720057801091, 18.0},
+                                 {Orbit::OuterQuartic, 1, 87, 108.94487012368387, -.44487250205351964,
+                                  2408835037.239632, 4817670339.035109, 178.19151913479195},
+                                 {Orbit::MixedQuartic, 0, 68, 85.2259567364171, .2743089184754418,
+                                  2509582461.921541, 5019165121.903612, 132.42576958372285}};
+    constexpr int count = sizeof(rays) / sizeof(Ray);
+    static_assert(sizeof(expected) / sizeof(Endpoint) == count);
+    Endpoint results[count];
+    if (nullpath::nullpath_trace(rays, results, count) != cudaSuccess) return 1;
+    int errors = 0;
+    for (int i = 0; i < count; ++i) {
+        const auto& p = results[i];
+        const auto& e = expected[i];
+        if (p.orbit != e.orbit || p.radial_turns != e.radial_turns || p.polar_turns != e.polar_turns ||
+            !(fabs(p.mino_time - e.mino_time) < 5e-15 * e.mino_time && fabs(p.mu - e.mu) < 3e-14 &&
+              fabs(p.phi - e.phi) < 5e-15 * fabs(e.phi) && fabs(p.t - e.t) < 5e-15 * e.t &&
+              fabs(p.affine - e.affine) < 5e-15 * e.affine)) {
+            std::printf("[fail] sensitive endpoint %d, orbit %d, turns %d %d, mu %.17g, phi %.17g\n", i,
+                        int(p.orbit), p.radial_turns, p.polar_turns, p.mu, p.phi);
+            ++errors;
+        }
+    }
+    std::printf("Endpoints near the axis, polar separatrix and maximal spin: %d wrong\n", errors);
+    return errors;
+}
+
 // Hamilton's equations at fixed u. Exercise independently specified
 // branches, winding azimuths and the analytic radial Schwarzschild limit.
 static int check_coordinates() {
@@ -310,11 +415,59 @@ static int check_crossings() {
     return errors;
 }
 
+// Taylor integration of signed velocities in Mino time. At launch
+// dmu/dtau = 6. The first positive target is hit immediately. Zero
+// itself and the negative target occur after the radial turn.
+static int check_encounter_order() {
+    const nullpath::LatitudeRay queries[] = {
+        {.01, 1e-16, 0, .5, 2, 36, 1, 1, 1},  {.01, 0, 0, .5, 2, 36, 1, 1, 1},
+        {.01, -1e-16, 0, .5, 2, 36, 1, 1, 1}, {0, 1e-16, 0, .5, 2, 36, 1, 1, 1},
+        {.1, 1, 0, 0, 0, 36, 1, 1, 1},        {.01, .4, .5, .95, .1, 0, 1, -1, 1},
+        {.01, .4, .5, .95, .1, 0, 1, -1, 2}};
+    constexpr int n = sizeof(queries) / sizeof(queries[0]);
+    nullpath::Crossing hits[n];
+    if (nullpath::nullpath_cross(queries, hits, n) != cudaSuccess) return 1;
+    int errors = 0;
+    for (int i = 0; i < n - 1; ++i) {
+        const auto& p = hits[i].event;
+        if (int(p.orbit) <= 0 || p.mu != queries[i].target) ++errors;
+    }
+    for (int i : {0, 3}) {
+        const auto& p = hits[i].event;
+        if (p.radial_turns != 0 || p.polar_turns != 0 || !within_two_ulps(p.mino_time, 1e-16 / 6)) ++errors;
+    }
+    const auto& first = hits[0].event;
+    if (!within_two_ulps(hits[0].u, .010000000000000018) ||
+        !within_two_ulps(first.affine, 1.6666666666666637e-13) ||
+        !within_two_ulps(first.t, 1.700676853481626e-13) || !within_two_ulps(first.phi, 3.350254670374055e-17))
+        ++errors;
+    if (!within_two_ulps(hits[3].u, 1e-16 / 6) || hits[3].event.affine != INFINITY ||
+        hits[3].event.t != INFINITY)
+        ++errors;
+    for (int i : {1, 2}) {
+        const auto& p = hits[i].event;
+        if (p.radial_turns != 1 || p.polar_turns != 1 || !within_two_ulps(p.mino_time, .4961864398926455) ||
+            !(fabs(hits[i].u - .15658060269157884) < 1e-15))
+            ++errors;
+    }
+    // The axial meridian jumps at the pole. A Q=0 photon approaching
+    // the equator never returns to the same latitude.
+    const auto& pole = hits[4].event;
+    const double pi = std::acos(-1.0);
+    if (pole.polar_turns != 1 || pole.phi != pi || !within_two_ulps(pole.mino_time, pi / 12) ||
+        !(fabs(hits[4].u - .22270561549571447) < 1e-15))
+        ++errors;
+    if (!(fabs(hits[5].u - .27898098222609724) < 1e-15) || hits[6].event.orbit != Orbit::PolarLimit) ++errors;
+    std::printf("Latitude encounter order and polar extrema: %d wrong\n", errors);
+    return errors;
+}
+
 int main() {
     const int orbit_errors = check_orbits();
     const int coordinate_errors = check_coordinates() + check_crossings() + check_capture_boundary()
-                                + check_short_and_horizon_paths();
-    const int stream_errors = check_stream();
+                                + check_short_and_horizon_paths() + check_sensitive_endpoints()
+                                + check_encounter_order();
+    const int stream_errors = check_stream() + check_sensitive_samples();
     if (stream_errors) std::puts("[fail] affine sampling");
     const char* path = "../validation/test_data/geodesic_reference.dat";
     std::FILE* file = std::fopen(path, "r");

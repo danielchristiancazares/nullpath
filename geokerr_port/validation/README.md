@@ -31,7 +31,7 @@ make SM=80 test
 
 The example starts at 100 M, turns near 4.97 M and returns outward. The inverse radius 0.1 selects the initial direction. The grid controls how far the solver follows the photon. The example ends at affine parameter 110, before the photon returns to 10 M.
 
-The [CPU solver](hamiltonian.c) expands Hamilton’s equations in affine time to order 20, evolving r, μ, pᵣ, pμ, t and φ. It shortens the last step to end at each requested sample. [CUDA](../cuda/geokerr_affine.cuh) instead integrates signed velocities and extrapolates six midpoint estimates. Both solvers calculate the same five fields at the same binary64 times.
+The [CPU solver](hamiltonian.c) expands Hamilton’s equations in affine time to order 20, evolving r, μ, pᵣ, pμ, t and φ. It shortens the last step to end at each requested sample. [CUDA](../cuda/geokerr_affine.cuh) advances u and μ in Mino time with the Biermann–Weierstrass formula. It integrates the affine interval by Gauss–Legendre quadrature and uses the remaining interval to correct the step. Both solvers calculate the same five fields at the same binary64 times.
 
 The default profile checks absolute and relative tolerances and limits differences to two units in the last place (ULPs). The `bitexact` profile requires identical binary64 representations, including signed zeros. Both reject nonfinite values. The tests run in a fresh subdirectory of `build/`. Manual runs write their settings and results to `runs/`. When a comparison fails, `fail_windows/` holds the values around the first mismatch. Each validation recomputes the trajectory.
 
@@ -48,15 +48,26 @@ The 56 rays span all eight radial classes, both signs of spin, both initial radi
 
 A photon can visit the same radius twice. Comparing the outgoing visit to the incoming one gives a different latitude, azimuth and arrival time. The study checks the sign of the radial momentum at the requested visit before comparing coordinates.
 
-## Results on a Colab NVIDIA L4
+## Results on a Colab NVIDIA A100
 
-The CUDA build targeted `SM=89`. The camera test classified all 384 photons correctly, with 96 captures. Over the 288 sky rays the largest difference in either μ or φ was 2.66 × 10⁻⁹. The separate renderer test on the CPU had a maximum sky direction error of 2.2 × 10⁻¹² radians.
+The CUDA build targeted `SM=80`. The camera test classified all 384 photons correctly, with 96 captures. Over the 288 sky rays the largest difference in either μ or φ was 2.66 × 10⁻⁹. The separate renderer test on the CPU had a maximum sky direction error of 2.2 × 10⁻¹² radians. See [the numerical guide](../../docs/KERR_ENDPOINTS.md#measurements) for the comparison and timings.
 
 | Check | Result |
 | --- | --- |
 | Carlson integrals and identities | 15,005 passed |
 | Uniform grid through a radial turn | All five fields at 4,096 times matched the CPU solver bit for bit |
 | 56 rays at 893 prescribed affine times | All 3,572 coordinates matched the rounded Hamiltonian solutions |
-| The same 56 rays at prescribed radii | Maximum scaled absolute error of 1.38 × 10⁻¹⁴ across 224 coordinates |
+| The same 56 rays at prescribed radii | Maximum scaled absolute error of 3.04 × 10⁻¹⁶ across 224 coordinates |
 
 The endpoint tests also cover the nearest binary64 values of Q on both sides of two critical orbits at 3 M. For zero spin use L = 2 and Q = 23 at the boundary. For spin 0.9 use L = −1.8 and Q = 27. The smaller neighboring value plunges and the larger one returns. The solver reports the double root itself as critical.
+
+The [CUDA tests](../cuda/geokerr_compare.cu) also sample those four neighbors at prescribed affine times. The stored values come from canonical Hamiltonian integration at 70 and 84 decimal digits. Other cases check the last representable affine time before the Schwarzschild horizon, a photon confined close to the spin axis, and a partial CUDA block. The tests require each of those coordinates to agree within two ULPs.
+
+## Additional endpoints
+
+The [supplementary table](test_data/endpoint_quadrature.csv) contains the 291 rays in the numerical guide. After the group name, each row gives the nine inputs to `--radius`, followed by the reference values of Mino time, μ, unwrapped φ, t and λ. These are separate from the Hamiltonian study. To send all the inputs to the solver on Linux, run the following commands from the repository root.
+
+```sh
+make SM=80 trajectories
+awk -F, 'NR>1 {print $2,$3,$4,$5,$6,$7,$8,$9,$10}' geokerr_port/validation/test_data/endpoint_quadrature.csv | ./bin/trajectories --radius
+```

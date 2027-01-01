@@ -356,7 +356,8 @@ The precomputation kernel uses logarithmic spacing for impact parameters, concen
 | `tests/test_geokerr.cu` | Shadow and sky directions against FLINT (`make run-geokerr`) |
 | `geokerr_port/validation/test_data/geodesic_reference.dat` | Camera grid and independent values from `make_geodesic_inputs.py` |
 | `geokerr_port/cuda/nullpath.h` | [CUDA trajectories](../geokerr_port/README.md) at prescribed radius, latitude or affine time |
-| `geokerr_port/cuda/geokerr_complete.cu` | Radial roots, elliptic integrals, polar phase, turn counts and the CUDA kernels |
+| `geokerr_port/cuda/geokerr_complete.cu` | [Radial roots, quadrature, polar phase and turn counts](KERR_ENDPOINTS.md) for the CUDA trajectory solver |
+| `geokerr_port/cuda/geokerr_affine.cuh` | Sample Kerr trajectories at prescribed affine times with the Biermann–Weierstrass formula |
 | `geokerr_port/validation/hamiltonian.c` | Independent Taylor integration of the canonical momenta in affine time |
 | `tests/render_test.cu` | Check pictures in FP64, FP32 and fast math builds, including distant and polar cameras, disk orders and rapid spin (`make run-picture`) |
 | `tests/kerr_pixels.h` | Expected colors from Carlson elliptic integrals and interval arithmetic in `tools/make_kerr_pixels.py` |
