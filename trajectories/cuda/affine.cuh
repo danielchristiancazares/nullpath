@@ -82,6 +82,11 @@ struct Compensated {
         const double p = main * x;
         return {p, fma(main, x, -p) + residual * x};
     }
+
+    __device__ Compensated operator*(Compensated other) const {
+        const auto product = *this * other.main;
+        return {product.main, product.residual + (main + residual) * other.residual};
+    }
 };
 
 __device__ inline Wide critical_potential(double a, double L, double Q, double u) {
@@ -123,8 +128,11 @@ struct Invariants {
         const double t18 = (t4.high * t14 + t6.high * t12 + t8.high * t10.high) / 19;
         const double t20 =
             (2 * t4.high * t16 + 2 * t6.high * t14 + 2 * t8.high * t12 + t10.high * t10.high) / 49;
-        const double tail = t12 + t14 + t16 + t18 + t20;
-        const double derivative_tail = 5 * t12 + 6 * t14 + 7 * t16 + 8 * t18 + 9 * t20;
+        const double t22 = (t4.high * t18 + t6.high * t16 + t8.high * t14 + t10.high * t12) * (3.0 / 92);
+        const double t24 =
+            (2 * (t4.high * t20 + t6.high * t18 + t8.high * t16 + t10.high * t14) + t12 * t12) / 75;
+        const double tail = t12 + t14 + t16 + t18 + t20 + t22 + t24;
+        const double derivative_tail = 5 * t12 + 6 * t14 + 7 * t16 + 8 * t18 + 9 * t20 + 10 * t22 + 11 * t24;
         return {1 + (t4 + (t6 + (t8 + (t10 + tail)))),
                 1 - (t4 + (2 * t6 + (3 * t8 + (4 * t10 + derivative_tail))))};
     }
@@ -177,9 +185,19 @@ struct GaussNode {
     double x, dx, weight, dw;
 };
 
-// Sixteen point Gauss-Legendre on [0,1]. Retain the rounding residual
-// of each node and weight in the projective change of variable below.
+// Gauss-Legendre on [0,1]. Store both rules consecutively so all lanes
+// can use the same loop. Each node and weight includes its rounding error.
 __constant__ GaussNode affine_nodes[] = {
+    // Eight points for short corrections.
+    {0.019855071751231884, -1.1322220207511075e-20, 0.05061426814518813, 2.431871133231763e-19},
+    {0.10166676129318664, -5.812859914874862e-18, 0.11119051722668724, -5.753650714613641e-18},
+    {0.2372337950418355, 2.4999537888879484e-18, 0.15685332293894363, 9.134300218895555e-18},
+    {0.4082826787521751, -1.2429403704321504e-17, 0.181341891689181, -3.62383661760509e-18},
+    {0.591717321247825, -4.308174752693632e-17, 0.181341891689181, -3.62383661760509e-18},
+    {0.7627662049581645, -2.4999537888879484e-18, 0.15685332293894363, 9.134300218895555e-18},
+    {0.8983332387068134, 5.812859914874862e-18, 0.11119051722668724, -5.753650714613641e-18},
+    {0.9801449282487681, 2.7766897835836425e-17, 0.05061426814518813, 2.431871133231763e-19},
+    // Sixteen points for full steps.
     {0.005299532504175033, 3.549625692697504e-19, 0.013576229705877048, -7.8077335135818e-19},
     {0.02771248846338371, 1.6866932153615707e-18, 0.031126761969323947, -3.845132261302852e-19},
     {0.06718439880608412, 5.6578389899249184e-18, 0.04757925584124639, -4.391501798543696e-19},
@@ -283,8 +301,9 @@ __device__ inline Sample affine_sample(Wide u, Wide mu, Wide a, Wide L, Wide Q, 
         const double retreat = fmax(angular, radial.velocity.high > 0 ? infinity : horizon_pole);
         const double approach = fmax(angular, radial.velocity.high > 0 ? horizon_pole : infinity);
         // Equalize the two endpoint ratios after mapping the step.
-        // (1+h*retreat)/(1-h*approach) <= (4/3)^2.
-        const double limit = 7 / (9 * retreat + 16 * approach);
+        // (1+h*retreat)/(1-h*approach) <= 2. Each transformed
+        // linear factor then changes by a ratio of at most sqrt(2).
+        const double limit = 1 / (retreat + 2 * approach);
         if (!(limit > 0)) return invalid;
 
         // Freeze the polar term in u^2 d(lambda)/ds and approximate
@@ -297,18 +316,21 @@ __device__ inline Sample affine_sample(Wide u, Wide mu, Wide a, Wide L, Wide Q, 
         if (denominator.high > 0 && fabs(numerator.high) < limit * denominator.high)
             h = numerator / denominator;
 
-        // s/h = t / (1 + shift*(1-t)). Equalizing the transformed
-        // ratios gives 1+shift = sqrt((1+h*retreat)*(1-h*approach)).
-        // Keep the ordinary nodes for symmetric and backward steps.
-        const double shift = h.high > 0 && retreat != approach
+        // On short corrections neither pole moves by more than 1/40
+        // of its distance. Eight ordinary nodes suffice. Otherwise
+        // map s/h = t / (1 + shift*(1-t)) on asymmetric forward steps.
+        constexpr int short_order = 8, full_order = 16;
+        static_assert(short_order % lanes_per_sample == 0 && full_order % lanes_per_sample == 0);
+        static_assert(short_order + full_order == sizeof(affine_nodes) / sizeof(GaussNode));
+        const int order = fabs(h.high) * fmax(approach, retreat) < 0.025 ? short_order : full_order;
+        const int offset = order == short_order ? 0 : short_order;
+        const double shift = order == full_order && h.high > 0 && retreat != approach
             ? sqrt((1 + h.high * retreat) * (1 - h.high * approach)) - 1 : 0;
         const Wide h2 = h * h;
         Wide affine_step = 0, delay_step = 0, phi_step = 0;
-        constexpr int node_count = sizeof(affine_nodes) / sizeof(GaussNode);
-        static_assert(node_count % lanes_per_sample == 0);
 #pragma unroll 1
-        for (int j = threadIdx.x % lanes_per_sample; j < node_count; j += lanes_per_sample) {
-            const auto node = affine_nodes[j];
+        for (int j = threadIdx.x % lanes_per_sample; j < order; j += lanes_per_sample) {
+            const auto node = affine_nodes[offset + j];
             const Wide t = Wide::corrected(node.x, node.dx);
             const Wide inverse = 1 / (1 + shift * (1 - t));
             const Wide s = h * t * inverse;

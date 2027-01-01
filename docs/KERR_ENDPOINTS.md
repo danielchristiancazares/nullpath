@@ -16,7 +16,7 @@ $$
 
 ## Prescribed radius
 
-The [endpoint solver](../trajectories/cuda/endpoints.cu) finds the exterior minimum $b$ of $U$ from the quadratic factor of $U'$. A negative minimum separates the two allowed radial regions. The solver brackets the simple zero $v$ on the launch side of $b$ and refines it with Halley and Newton steps. A double zero has its own orbit code.
+The [endpoint solver](../trajectories/cuda/endpoints.cu) finds the exterior minimum $b$ of $U$ from the quadratic factor of $U'$. A negative minimum separates the two allowed radial regions. The solver brackets the simple zero $v$ on the launch side of $b$ and uses Halley steps. To retain the rounding residual, it inverts the Taylor expansion at the last estimate $u$. With $q=U(u)/U'(u)$, the result is $v=u-q-q^2 U''(u)/(2U'(u))+O(q^3)$. A double zero has its own orbit code.
 
 Near a spherical photon orbit, rounding the coefficients first can change the sign of $U(b)$. Here the solver evaluates the polynomial from the original inputs with a leading double and a residual carried in two more doubles. If $b=b_h+b_l$, stationarity gives
 
@@ -24,7 +24,19 @@ $$
 U(b)=U(b_h)-\tfrac12 U''(b)b_l^2+O(b_l^3).
 $$
 
-For nearby roots it refines the displacement from $b$ in the local polynomial. This also resolves orbits near maximal spin where adjacent values of $Q$ change the minimum by less than the square of binary64 machine epsilon.
+For $b_h>0.9$, the minimum can be as small as $10^{-34}$ on the supplied rays. Set $K=d/2$, $\gamma=1-a^2$, $F=1+a(a-L)$ and $x=1-u$. Evaluate the small factors before subtracting,
+
+$$
+H=x(1+u)+Fu^2,\quad D=x^2-\gamma u^2,\quad U=H^2-Ku^2D.
+$$
+
+To recover $b_l$, subtract the values of $U'(u)/u$ at $1$ and $b$. The second vanishes, so
+
+$$
+1-b=\frac{4[(2a-L)(a-L)+\gamma Q]}{3d+4e(1+b)},\qquad b_l=(1-b_h)-(1-b).
+$$
+
+The solver includes the cubic term $(d+4eb)b_l^3$ in $U(b)$. For nearby roots it solves for the displacement from $b$ and differentiates the same local polynomial. This preserves the slope even when the root and minimum round to the same radius.
 
 ### Coordinates for radial quadrature
 
@@ -50,7 +62,36 @@ $$
 \rho=\frac{x^2(C+ex)}{A+Bx}.
 $$
 
-For a small positive minimum no turn occurs. Split at $b$ if the ray crosses the minimum. With $x=|u-b|$, $k=U''(b)/2$ and $w^2=U(b)/k$, use $p=x+\sqrt{x^2+w^2}$ and $x=(p-w^2/p)/2$. Both logarithmic maps evaluate $p=p_{\rm far}\exp(-y)$ from the far endpoint. This keeps small offsets out of large hyperbolic arguments. For $U(b)\ge0.1$ the solver integrates in $u$ directly. When $U=1$ it uses the elementary formulas without any quadrature.
+### Plunges near capture
+
+For $0<h=U(b)<0.1$, the ray slows near a conjugate pair of roots. Using only the quadratic Taylor expansion in the change of variable leaves a rapidly varying quotient in the integrand. Instead, factor out the entire pair. Write $x=u-b$, $k=U''(b)/2$ and $j=d+4eb$. Then
+
+$$
+U=h+kx^2+jx^3+ex^4=(x^2-2s x+p)(A+B x+ex^2).
+$$
+
+Matching coefficients gives $p=h/A$, $B=j+2es$ and $2As=Bp$. Set $z=A+ep$. Since $(A-ep)^2=z^2-4eh$ and $z-k=2Bs$, the only root search is
+
+$$
+(z-k)(z^2-4eh)=j^2h,\qquad z\ge k.
+$$
+
+The left side increases on this branch because $e\le0$ and $k>0$. Newton iteration gives $z$. Recover $A=(z+\sqrt{z^2-4eh})/2$ and $s=jp/(2\sqrt{z^2-4eh})$. In $X=x-s$, let $w^2=p-s^2$ and $C=A+s(j+3es)$. The factorization becomes
+
+$$
+U=(X^2+w^2)\,[C+(j+4es)X+eX^2].
+$$
+
+Split at $X=0$ if the photon passes it. Use $P=|X|+\sqrt{X^2+w^2}$, $y=\log(P_{\rm far}/P)$ and $|X|=(P-w^2/P)/2$. The Jacobian cancels the first radical exactly. The remaining rate is $C^{-1/2}(1+\rho)^{-1/2}$ with $\rho=X(j+4es+eX)/C$. Each node now needs only a quadratic to compute $\rho$.
+
+On regular paths the solver integrates directly in $u$. Even without an exterior minimum, $U$ can approach zero near the horizon. When the inner endpoint has $u>0.75$ and $U<1/8$, use $y=-\log x$ with $x=1-u$. Expanding $H^2-Ku^2D$ gives
+
+$$
+\left(\frac{dy}{d\tau}\right)^2=\frac{U}{x^2}
+=x(1+3u)+u^2\left[4-K+\frac{2F(1+u)}{x}+(F^2+K\gamma)\frac{u^2}{x^2}\right].
+$$
+
+This retains the cubic zero in the limit $a=1,L=2,Q=3$. When $U=1$ the solver uses elementary formulas.
 
 Each map integrates the constant part of the Mino rate analytically. For the remainder, start with $r=1/\sqrt{1+\rho}$ and compute
 
@@ -72,22 +113,25 @@ $$
 
 For an outer turn with $x=y^2$, set $\eta=1/(3\sqrt v)$. This places more nodes at the far end, where the remaining radical varies fastest. The Jacobian stays between $2/3$ and $4/3$. On a regular direct leg in $u$, set $\eta=-(t_1-t_0)/2$ to put more nodes near the smaller $u$. Inner turns and logarithmic intervals use $\eta=0$. In all cases the constant part of the Mino rate integrates to the same value as before the change of variable. The same reciprocal root $r$ gives the radial speed $W=\sqrt{U_{\rm model}}\,(r+\rho r)$.
 
-Logarithmic panels start at the far endpoint with width at most 1.25 and grow by a factor of 2.5 toward the minimum. A 21 point Kronrod rule includes the 10 Gauss nodes. Both rules integrate the midpoint value as a constant and sum the deviations from it. With $I_n$ the weighted sum on $[-1,1]$, the solver bisects the panel if any coordinate has
+The solver uses the same 15 Gauss–Legendre nodes to integrate and decide where to subdivide. For each mapped rate $f$ on $[-1,1]$, let $d_i=f(t_i)-f(0)$, with nodes $t_i$ and weights $w_i$. Compute
 
 $$
-|I_{21}-I_{10}|>4\times10^{-12}\max(1,|I_{21}|).
+I=2f(0)+\sum_i w_i d_i,\qquad E=\sum_i w_i P_{14}(t_i)d_i.
 $$
 
-The difference estimates the error of the coarser rule. The solver keeps the 21 point result. [Independent tests](#accuracy) measure the error of the final coordinates.
+The rule integrates polynomials through degree 29. By orthogonality, $E$ vanishes through degree 13. It measures the highest even Legendre component available on these nodes. The solver bisects if any $|E|>3\times10^{-9}\max(1,|I|)$. This is an empirical test for smoothness. [Independent tests](#accuracy) measure the final error. Logarithmic panels start with width at most $7/8$ and grow by a factor of $9/4$. Direct integration in $u$ starts with two subdivisions when $|c|(\Delta u)^2>0.65$.
 
-For the horizon terms, write $D=(1-u)^2-(1-a^2)u^2$, $H=1+a(a-L)u^2$, $W=\sqrt{U}$ and $K=d/2$. From $H^2-W^2=Ku^2D$,
+One division now supplies the smooth parts of all three radial coordinates. Set $\sigma=\operatorname{sign}(H)$ and $J=K/(H+\sigma W)$. From $H^2-W^2=Ku^2D$,
 
 $$
-\frac{H}{D}=\frac{\sigma W}{D}+\frac{K u^2}{H+\sigma W},
-\qquad \sigma=\operatorname{sign}(H).
+\begin{aligned}
+\phi'_r/a &= \sigma W/D + u^2J-1,\\
+(t-\lambda)' &= 2\sigma W/(uD)+2uJ,\\
+\lambda'_r &= \sigma W/u^2+DJ-a(a-L).
+\end{aligned}
 $$
 
-The first term gives elementary logarithms. The second supplies both the time delay and the azimuth. With $r_\pm=1\pm\sqrt{1-a^2}$, the solver forms $1-r_-u$ as $(1-u)+u\sqrt{1-a^2}$ and $1-r_+u$ as $D/(1-r_-u)$. It also carries $1-u$ from the local radial coordinate when evaluating $H$. These choices preserve the distance to the horizon near maximal spin.
+Since $W\,d\tau=|du|$, the first term in each line integrates to logarithms or a difference of radii. On inner orbits that difference can dwarf the entire affine interval. There the solver instead subtracts a constant $1/u_{\max}^2$ and integrates the remainder. At small $u$ it uses the direct drag rate $au(2-aLu)/D$ to avoid cancellation. The solver keeps the low parts of the affine distance and azimuth through the final sums.
 
 ## Polar phase and prescribed latitude
 
@@ -109,28 +153,54 @@ $$
 
 The first term is the derivative of the angle of $(\beta\cos\chi,\sin\chi)$. The solver evaluates the change with the cross product, dot product and a count of half periods. For $L=0$ each pole passage changes the meridian by $\pi$. A vortical ray also turns at the opposite latitude extremum, where the meridian stays continuous.
 
-For $k\le3/8$ one binomial expansion of $1/v$ supplies all three integrals. With $I_j=\int g^j\,d\chi$, integration by parts gives
+### Separate the mean squared speed from the oscillation
+
+An error in the constant part of the phase speed accumulates on every turn. Set $m=k(1+\beta^2)/2$, $A=1-m$, $z=-\cos(2\chi)$, $\delta=k(1-\beta^2)/(2A)$ and $R=m/A$. Then $v^2=A(1-\delta z)$. Averaging $(\chi')^2$ over the phase $\chi$ gives $\omega^2=S^2 A$. Compute it directly from the constants, retaining the rounding residual,
 
 $$
-2j I_j=(2j-1)(1+\beta^2) I_{j-1}
-       -(2j-2)\beta^2 I_{j-2}
-       -(1-\beta^2)[\sin\chi\cos\chi\,g^{j-1}]_{\rm start}^{\rm end}.
+\omega^2=
+\begin{cases}
+(3\sqrt{c^2+4a^2Q}-c)/4 & Q\ge0,\\
+c/2 & Q<0.
+\end{cases}
 $$
 
-The recurrence starts with $I_0=\Delta\chi$. The weight of $I_j$ in the time integral is $\binom{2j}{j}(k/4)^j$. The recurrence stops when this weight falls below $2\times10^{-18}$ or after 48 terms. For larger $k$ the solver integrates the same smooth rates by quadrature.
+For $m\le3/11$, both $\delta$ and $R$ lie in $[0,3/8]$. Expand $(1-y)^{-1/2}=\sum_j C_j y^j$ at $y=\delta z$, with $C_j=\binom{2j}{j}/4^j$. Let $I_j=\int z^j\,d\chi$. Integration by parts gives
+
+$$
+j I_j=(j-1)I_{j-2}-[\sin\chi\cos\chi\,z^{j-1}]_{\rm start}^{\rm end}.
+$$
+
+Start with $I_0=\Delta\chi$ and omit the first term for $j=1$. The scaled time is $\omega\tau=I_0+\sum_{j\ge1}C_j\delta^j I_j$. The leading correction vanishes on each complete half period. The integral of $\mu^2$ uses the same weights with $b_\mu I_j+h(I_j-I_{j+1})/2$ in place of $I_j$.
+
+For the smooth azimuth term, use $kg=A(y+R)$ and $(1+R)^{-1/2}=\sqrt A$. This gives the divided difference
+
+$$
+\frac{1/v-1}{g}=\frac{k}{A^{3/2}}\,
+\frac{(1-y)^{-1/2}-(1+R)^{-1/2}}{y+R}.
+$$
+
+Integrate the polynomial quotient for each power of $y$ before evaluating it. Its weighted integral satisfies $J_0=0$ and
+
+$$
+J_j=\left(1-\frac{1}{2j}\right)
+\left(C_{j-1}\delta^{j-1}I_{j-1}-R J_{j-1}\right).
+$$
+
+The smooth azimuth is $\beta k A^{-3/2}\sum J_j$. This recurrence avoids division by $g$ near the axis. Stop when $C_j R^j<2\times10^{-18}$ or after 48 terms. For $m>3/11$ the solver integrates the smooth rates by quadrature.
 
 ### Recover the phase from elapsed time
 
-Write $s=S\tau$, $A=1-k(1+\beta^2)/2$ and $D=k(1-\beta^2)$. Then $v=d\chi/ds$ satisfies $v^2=A+(D/2)\cos(2\chi)$. For $k\le3/8$ the first estimate advances by $s\sqrt A$. For $k<0.1$, integrating the first oscillating term in $1/v$ gives an additional phase advance
+Write $s=S\tau$ and $D=k(1-\beta^2)$. Then $v=d\chi/ds$ satisfies $v^2=A+(D/2)\cos(2\chi)$. For the series, advance first by $\omega\tau$. For $k<0.1$, integrating the first oscillating term in $1/v$ gives an additional phase advance
 
 $$
-\delta=\frac{D}{8A}\big[\sin(2\chi_1)-\sin(2\chi_0)\big],
+\Delta=\frac{D}{8A}\big[\sin(2\chi_1)-\sin(2\chi_0)\big],
 \qquad \chi_1=\chi_0+s\sqrt A.
 $$
 
-The solver evaluates the sine difference as $2\cos(\chi_1+\chi_0)\sin(\chi_1-\chi_0)$ and applies this correction when $|\delta|\le0.01$. For $k>3/8$ it estimates the first step from the phase speed at launch.
+The solver evaluates the sine difference as $2\cos(\chi_1+\chi_0)\sin(\chi_1-\chi_0)$ and applies this correction when $|\Delta|\le0.01$. For quadrature it estimates the first step from the phase speed at launch.
 
-The integral over the proposed arc gives the remaining scaled time $\epsilon$. If $|\epsilon|>0.0006\min(1,s)$, the solver refines the phase with Halley’s method. Otherwise it completes the short arc using $d^2v/ds^2=2v(A-v^2)$. Let $z$ denote scaled time measured from the proposed endpoint, with $\chi,v$ evaluated there. Then
+The solver converts the remaining time to units of $s$, giving $\epsilon$. If $|\epsilon|>0.0006\min(1,T)$, where $T=\omega\tau$ for the series and $T=S\tau$ for quadrature, it refines the phase with Halley’s method. Otherwise it completes the short arc using $d^2v/ds^2=2v(A-v^2)$. Let $z$ denote scaled time measured from the proposed endpoint, with $\chi,v$ evaluated there. Then
 
 $$
 v(z)=v+D\,b(z)+O(z^4),\quad
@@ -161,7 +231,14 @@ $$
 V=\frac{x'P+s(f'R/4+s^2ff'''/48)}{B},\qquad x_{\rm next}=x+sV.
 $$
 
-Both scaled elliptic functions approach one at $s=0$. The solver evaluates their series through $s^{20}$ using $\wp''=6\wp^2-g_2/2$. For $f(x)=q+cx^2+dx^3+ex^4$ the invariants are $g_2=qe+c^2/12$ and $g_3=cqe/6-c^3/216-qd^2/16$. Differentiating the secant formula gives the signed final velocity. Near a spherical orbit, the solver corrects the incoming speed from the compensated radial potential before small velocity errors can grow.
+Both scaled elliptic functions approach one at $s=0$. For $f(x)=q+cx^2+dx^3+ex^4$ the invariants are $g_2=qe+c^2/12$ and $g_3=cqe/6-c^3/216-qd^2/16$. To accommodate longer steps, expand $W=1+\sum T_n$ through $s^{24}$. Matching powers in $(\wp')^2=4\wp^3-g_2\wp-g_3$ gives $T_4=g_2s^4/20$ and $T_6=g_3s^6/28$. For even $n\ge8$, the derivative equation $\wp''=6\wp^2-g_2/2$ gives
+
+$$
+T_n=\frac{6\sum_{i=4,6,\dots,n-4}T_iT_{n-i}}{(n-2)(n-3)-12},
+\qquad P=1+\sum_n(1-n/2)T_n.
+$$
+
+Differentiating the secant gives the signed final velocity. Near a spherical orbit, the solver corrects the incoming speed from the compensated radial potential before small velocity errors can grow.
 
 ### Choose the step and the quadrature nodes together
 
@@ -182,10 +259,10 @@ s=\frac{ht}{q+(1-q)t},\qquad
 \frac{ds}{dt}=\frac{hq}{[q+(1-q)t]^2}.
 $$
 
-After clearing the common denominator, the ratios of the larger to smaller endpoint values are $(1+hA)/q$ and $q/(1-hB)$. The sampler chooses a ratio limit of $4/3$ for the 16 point rule. Equating the ratios and solving for the largest step gives
+After clearing the common denominator, the ratios of the larger to smaller endpoint values are $(1+hA)/q$ and $q/(1-hB)$. The sampler limits their product to two. Equating them gives a common ratio of at most $\sqrt 2$ and the largest forward step
 
 $$
-q=\sqrt{(1+hA)(1-hB)},\qquad h_{\max}=\frac{7}{9A+16B}.
+q=\sqrt{(1+hA)(1-hB)},\qquad h_{\max}=\frac{1}{A+2B}.
 $$
 
 This concentrates nodes where the rates change quickly. The limit applies to the two linear models. The solver evaluates the full Kerr rates at every node. When $A=B$ or the correction goes backward, it keeps the step limit and uses the ordinary nodes with $q=1$.
@@ -196,7 +273,9 @@ $$
 h_0=\frac{\Delta\lambda\,u^2}{1+a^2u^2\mu^2-\Delta\lambda\,uv}.
 $$
 
-If the denominator is nonpositive or $|h_0|>h_{\max}$, take $h=\operatorname{sign}(\Delta\lambda)\,h_{\max}$. Eight neighboring CUDA threads share a sample. Each evaluates two nodes of a 16 point Gauss–Legendre rule, including the Jacobian and the full rates for $\lambda$, $t-\lambda$ and $\phi$. All eight sum in the same order. The solver subtracts the integrated affine interval and repeats with the signed remainder until it reaches the requested time.
+If the denominator is nonpositive or $|h_0|>h_{\max}$, take $h=\operatorname{sign}(\Delta\lambda)\,h_{\max}$. For $|h|\max(A,B)<1/40$, both linear factors change by less than 2.5%. Use eight ordinary Gauss–Legendre nodes for these short corrections and sixteen nodes otherwise. The eight point rule integrates through degree 15. For a simple linear pole, the first omitted power about the midpoint is at most $(1/79)^{16}$. This estimates the scale for the model alone.
+
+Eight neighboring CUDA threads share a sample. Each evaluates one or two nodes, including the Jacobian and the full rates for $\lambda$, $t-\lambda$ and $\phi$. All eight sum in the same order. The solver subtracts the integrated affine interval and repeats with the signed remainder until it reaches the requested time.
 
 Near the axis the solver recovers the small denominator in the azimuth from
 
@@ -219,19 +298,19 @@ make -C trajectories SM=80 accuracy
 
 The [benchmark](../trajectories/tests/benchmark.cu) uses CUDA events for the kernel with arrays already on the GPU. A host clock measures the public API including allocation, transfers, synchronization and cleanup. Each invocation warms up three times and prints the median of eleven measurements.
 
-We compared the previous NullPath solver with the method above on the same Colab NVIDIA A100 SXM4 80 GB with CUDA 13.0.88. Both used `-O3 -arch=sm_80 -std=c++17 --fmad=false` and 128 threads per block. The previous sampler used a symmetric step limit, a linear prediction and 12 Gauss nodes across four threads per sample. The new sampler uses 16 nodes across eight threads. For radius and latitude, the previous solver used 14 and 29 nodes with an embedded tolerance of $5\times10^{-14}$. The new solver uses 10 and 21 nodes with the subdivision test described above. The host functions now allocate one block of memory per call and wait for the result when copying it to the host.
+We compared both methods on one Colab NVIDIA A100 SXM4 40 GB with CUDA 13.0.88. Both used `-O3 -arch=sm_80 -std=c++17 --fmad=false` and 128 threads per block. The previous solver used 10 and 21 Gauss–Kronrod nodes, approximated a positive minimum by its local quadratic and expanded the polar integrals in powers of $kg$. The previous affine sampler used 16 nodes on every step with $h_{\max}=7/(9A+16B)$. The host code and inputs stayed the same.
 
-The table gives the median of ten invocations per version. We alternated which version ran first in each pair. Every request completed. Every batch ran faster in all ten pairs, both in the kernel and for the full host call.
+The table gives the medians of 20 invocations per version. We alternated which version ran first in each pair. Every request completed. The new kernels ran faster in all 20 pairs for every batch. The differences for full calls were smaller. The new full call ran faster in 16 to 20 pairs depending on the batch.
 
 | Query | Count | Previous kernel (ms) | Current kernel (ms) | Kernel speedup | Previous call (ms) | Current call (ms) | Call speedup |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Return | 32,768 | 0.11507 | 0.09803 | 1.17× | 1.35763 | 1.24326 | 1.09× |
-| Plunge | 32,768 | 0.09850 | 0.08725 | 1.13× | 1.32288 | 1.23963 | 1.07× |
-| Near capture | 32,768 | 0.54450 | 0.48810 | 1.12× | 1.77933 | 1.64687 | 1.08× |
-| Infinity to infinity | 32,768 | 0.07405 | 0.06355 | 1.17× | 1.31056 | 1.21815 | 1.08× |
-| Latitude | 32,768 | 0.15250 | 0.12974 | 1.18× | 1.44292 | 1.35321 | 1.07× |
-| Mixed | 32,768 | 0.23184 | 0.21859 | 1.06× | 1.46879 | 1.37474 | 1.07× |
-| Affine grid | 4,096 | 2.03754 | 0.69926 | 2.91× | 2.15913 | 0.81014 | 2.67× |
+| Return | 32,768 | 0.097968 | 0.081200 | 1.21× | 1.241756 | 1.226832 | 1.01× |
+| Plunge | 32,768 | 0.087072 | 0.062112 | 1.40× | 1.231505 | 1.203413 | 1.02× |
+| Near capture | 32,768 | 0.487536 | 0.314288 | 1.55× | 1.635949 | 1.463083 | 1.12× |
+| Infinity to infinity | 32,768 | 0.063728 | 0.057312 | 1.11× | 1.208140 | 1.196788 | 1.01× |
+| Latitude | 32,768 | 0.129632 | 0.109616 | 1.18× | 1.330874 | 1.314231 | 1.01× |
+| Mixed | 32,768 | 0.218832 | 0.189040 | 1.16× | 1.364807 | 1.337991 | 1.02× |
+| Affine grid | 4,096 | 0.699200 | 0.596976 | 1.17× | 0.809799 | 0.707643 | 1.14× |
 
 The return and plunge batches sweep spin from $-0.98$ to $0.98$ using the [accuracy study](../trajectories/validation/accuracy.py) parameters. The infinity batch uses the return constants. Near capture, $a=0.9$, $L=-1.8$ and $Q=27\pm 10^{-3-9x}$ for $x=(i+0.5)/32768$, alternating plunges and returns. The latitude batch alternates the first and second equatorial encounters of the [example photon](../trajectories/README.md#prescribe-a-latitude) with spin from 0.45 to 0.55. The mixed batch interleaves all eight radial classes in every warp. The affine grid samples the example photon from $\lambda=0$ through $110$.
 
@@ -239,13 +318,14 @@ The return and plunge batches sweep spin from $-0.98$ to $0.98$ using the [accur
 
 The [independent Hamiltonian study](../trajectories/validation/README.md#independent-accuracy-study) uses the same binary64 inputs for each calculation. At a fixed radius it divides each absolute error by the larger of one and the absolute reference value. At a fixed affine time it counts units in the last place (ULPs). Rounding the time of a radius crossing changes the event, so the study uses a separate reference for each comparison.
 
-| Hamiltonian comparison | Result |
-| --- | ---: |
-| Mean scaled error, 224 coordinates at prescribed radii | 5.54 × 10⁻¹⁷ |
-| Largest scaled error, same 224 coordinates | 3.04 × 10⁻¹⁶ |
-| Exact matches at 893 prescribed affine times | 3,572 of 3,572 |
+| Hamiltonian comparison | Previous | Current |
+| --- | ---: | ---: |
+| Mean scaled error, 224 coordinates at prescribed radii | 5.54 × 10⁻¹⁷ | 3.08 × 10⁻¹⁷ |
+| Largest scaled error, same 224 coordinates | 3.04 × 10⁻¹⁶ | 2.22 × 10⁻¹⁶ |
+| Exact matches at prescribed radii | 135 of 224 | 163 of 224 |
+| Exact matches at 893 prescribed affine times | 3,572 of 3,572 | 3,572 of 3,572 |
 
-The CUDA tests also check [291 independent endpoints](../trajectories/validation/test_data/endpoint_quadrature.csv) at prescribed radii. Gaussian quadrature in $u$ or $\sqrt{|u-v|}$ supplied the radial integrals. Jacobi functions and elliptic integrals supplied the polar coordinates. The tests require the correct radial branch and check Mino time, $\mu$, unwrapped $\phi$, coordinate time and affine distance. The largest scaled error was $7.33\times10^{-15}$ against a limit of $3\times10^{-14}$.
+The CUDA tests also check [291 independent endpoints](../trajectories/validation/test_data/endpoint_quadrature.csv) at prescribed radii. Gaussian quadrature in $u$ or $\sqrt{|u-v|}$ supplied the radial integrals. Jacobi functions and elliptic integrals supplied the polar coordinates. The tests require the correct radial branch and check Mino time, $\mu$, unwrapped $\phi$, coordinate time and affine distance. Across these 1,455 coordinates, the mean scaled error fell from $9.58\times10^{-17}$ to $5.38\times10^{-17}$. The largest fell from $7.33\times10^{-15}$ to $5.10\times10^{-16}$. The test now requires each error to be below $2\times10^{-15}$.
 
 | Additional rays at fixed radii | Passed |
 | --- | ---: |

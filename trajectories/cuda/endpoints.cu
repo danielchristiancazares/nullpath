@@ -28,8 +28,9 @@ struct AtTime {
 
 struct RadialPath {
     Orbit orbit;
-    Wide mino_time;
-    double drag, delay, affine;
+    Wide mino_time, drag;
+    double delay;
+    Wide affine;
     int turns;
 };
 
@@ -38,23 +39,19 @@ __device__ RadialPath rejected(Orbit reason) {
 }
 
 struct Abscissa {
-    double point, gauss, kronrod;
+    double point, projection, weight;
 };
 
-// Positive Gauss-Kronrod nodes on [-1,1]. Centering the integrands
-// handles the midpoint exactly. The 10 and 21 point rules integrate
-// polynomials through degrees 19 and 31, respectively.
-__constant__ Abscissa gauss_kronrod[] = {
-    {0.14887433898163122, 0.29552422471475287, 0.14773910490133849},
-    {0.2943928627014602, 0.0, 0.14277593857706009},
-    {0.4333953941292472, 0.26926671930999635, 0.13470921731147334},
-    {0.5627571346686047, 0.0, 0.12349197626206584},
-    {0.6794095682990244, 0.21908636251598204, 0.10938715880229764},
-    {0.7808177265864169, 0.0, 0.0931254545836976},
-    {0.8650633666889845, 0.1494513491505806, 0.07503967481091996},
-    {0.9301574913557082, 0.0, 0.054755896574351995},
-    {0.9739065285171717, 0.06667134430868814, 0.032558162307964725},
-    {0.9956571630258081, 0.0, 0.011694638867371874},
+// Positive roots of P15 on [-1,1], with w*P14(x) and the Gauss weight
+// w = 2 / ((1-x^2) P15'(x)^2). The midpoint cancels after centering.
+__constant__ Abscissa gauss_legendre[] = {
+    {0.20119409399743451, 0.041139239407456535, 0.19843148532711158},
+    {0.3941513470775634, -0.03738566628635299, 0.1861610000155622},
+    {0.5709721726085388, 0.031561426725077814, 0.16626920581699392},
+    {0.7244177313601701, -0.024281063693226232, 0.13957067792615432},
+    {0.8482065834104272, 0.01634708181341634, 0.10715922046717194},
+    {0.937273392400706, -0.008718196921991741, 0.07036604748810812},
+    {0.9879925180204854, 0.002554480172921486, 0.03075324199611727},
 };
 
 struct Moments {
@@ -74,67 +71,69 @@ struct Moments {
         affine -= center.affine;
     }
 
-    // The difference measures the coarser rule (degree 19). Always
-    // retain the degree 31 result when the panel is accepted.
-    __device__ double discrepancy(Moments other, Moments center) const {
-        auto excess = [](double a, double b, double c) {
-            return fabs(a - b) - 4e-12 * fmax(1.0, fabs(a + 2 * c));
+    // The rule integrates degree 29 exactly. The highest even Legendre
+    // moment on these nodes vanishes through degree 13 and estimates
+    // how rapidly the smooth remainder varies across this panel.
+    __device__ double excess(Moments projection, Moments center) const {
+        auto component = [](double integral, double mode, double middle) {
+            return fabs(mode) - 3e-9 * fmax(1.0, fabs(integral + 2 * middle));
         };
         return fmax(
-            fmax(excess(time, other.time, center.time), excess(drag, other.drag, center.drag)),
-            fmax(excess(delay, other.delay, center.delay), excess(affine, other.affine, center.affine)));
+            fmax(component(time, projection.time, center.time), component(drag, projection.drag, center.drag)),
+            fmax(component(delay, projection.delay, center.delay), component(affine, projection.affine, center.affine)));
     }
 };
 
 struct Integral {
-    Wide time;
-    double drag, delay, affine;
+    Wide time, drag;
+    double delay;
+    Wide affine;
 };
 
 // Subdivide only the unresolved subintervals. The dyadic index records
 // the route back to the next unvisited interval without a per-ray stack.
-template <class Integrand> __device__ Integral integrate(double start, double length, Integrand sample) {
+template <class Integrand>
+__device__ Integral integrate(double start, double length, Integrand sample, int initial_divisions = 1) {
     if (length == 0) return {0, 0, 0, 0};
     Wide time = 0, drag = 0, delay = 0, affine = 0;
     // In a logarithmic interval the nonconstant part decays on a
     // scale of one from the far endpoint. Grow the panel width
-    // towards the stationary point. Keep the embedded check on each.
+    // towards the stationary point. Check each panel independently.
     const double end = start + length;
-    double width = fmin(1.25, length);
-    int index = 0, divisions = 1;
+    double width = fmin(0.875, length);
+    int index = 0, divisions = initial_divisions;
     for (int i = 0; i < 511; ++i) {
         const double half = width / (2 * divisions);
         const double center = fma(double(2 * index + 1), half, start);
-        // The Gauss nodes are a subset of the Kronrod nodes.
         // Integrate the midpoint as a constant for every coordinate.
         // The quadrature then needs only the deviations on each side.
         const Moments middle = sample(center);
-        Moments coarse{}, fine{};
+        Moments projection{}, integral{};
 #pragma unroll 1
-        for (const auto& node : gauss_kronrod) {
+        for (const auto& node : gauss_legendre) {
             const double dx = half * node.point;
             Moments pair = sample(center - dx);
             Moments right = sample(center + dx);
             pair.subtract(middle);
             right.subtract(middle);
             pair.add(1.0, right);
-            coarse.add(node.gauss, pair);
-            fine.add(node.kronrod, pair);
+            projection.add(node.projection, pair);
+            integral.add(node.weight, pair);
         }
-        if (fine.discrepancy(coarse, middle) > 0) {
+        if (integral.excess(projection, middle) > 0) {
             if (divisions == (1 << 20)) break;
             index *= 2;
             divisions *= 2;
             continue;
         }
-        time = time + half * Wide::sum(2 * middle.time, fine.time);
-        drag = drag + half * fma(2.0, middle.drag, fine.drag);
-        delay = delay + half * fma(2.0, middle.delay, fine.delay);
-        affine = affine + half * fma(2.0, middle.affine, fine.affine);
+        time = time + half * Wide::sum(2 * middle.time, integral.time);
+        drag = drag + half * fma(2.0, middle.drag, integral.drag);
+        delay = delay + half * fma(2.0, middle.delay, integral.delay);
+        affine = affine + half * fma(2.0, middle.affine, integral.affine);
         if (++index == divisions) {
-            if (start + width >= end || length < 0) return {time, drag.high, delay.high, affine.high};
+            if (start + width >= end || length < 0) return {time, drag, delay.high, affine};
             start += width;
-            width = fmin(2.5 * width, end - start);
+            width = fmin(2.25 * width, end - start);
             index = 0;
             divisions = 1;
             continue;
@@ -199,31 +198,35 @@ template <class Map> __device__ double invert_time(double start, double end, dou
 // Outside the horizon D=(1-r+ u)(1-r- u). Computing the first factor
 // from a rounded r+ loses all relative precision at the last few ulps.
 struct Horizons {
-    double gap, outer, inner;
     Wide gap2;
-
-    __device__ Horizons(double a)
-        : gap(sqrt((1 - a) * (1 + a))), outer(1 + gap), inner(a * a / outer), gap2(1 - Wide(a) * a) {}
-
-    __device__ double inner_distance(Wide u) const { return fma(gap, u.high, (1 - u).high); }
-
-    __device__ double outer_distance(Wide u) const {
-        const Wide x = 1 - u;
-        return (x * x - gap2 * u * u).high / inner_distance(u);
-    }
+    __device__ Horizons(double a) : gap2(1 - Wide(a) * a) {}
 
     struct Integrals {
-        double rotation, delay;
+        Wide rotation;
+        double delay;
     };
 
     // Integrals of 1/D and 2/(u D) from lower to upper.
     __device__ Integrals between(Wide lower, Wide upper) const {
-        const double span = (upper - lower).high;
-        const double distance = outer_distance(upper);
-        const double pole = log1p(2 * gap * span / (distance * inner_distance(lower))) / (2 * gap);
+        const Wide span = upper - lower;
+        const Wide x = 1 - upper;
+        const Wide delta = x * x - gap2 * upper * upper;
+        const Wide g = nullpath::motion::positive_root(gap2);
+        const double outer = delta.high / fma(g.high, upper.high, x.high);
+        const double inner = fma(g.high, lower.high, (1 - lower).high);
+        // When the interval approaches the pole, keep the low part
+        // of the log argument through the azimuth cancellation.
+        Wide pole = 0;
+        if (span.high <= 0.5 * outer) {
+            pole = log1p(2 * g.high * span.high / (outer * inner)) / (2 * g.high);
+        } else {
+            const Wide ratio = (2 * g * span * (x + g * upper)) / (delta * (1 - lower + g * lower));
+            pole = Wide::sum(log1p(ratio.high), ratio.low / (1 + ratio.high)) / (2 * g);
+        }
         if (lower == 0) return {pole, INFINITY};
-        return {pole, 2 * log1p(span / lower.high) + log1p(outer * span / distance) +
-                          log1p(inner * span / inner_distance(upper)) + 2 * pole};
+        // Combine both horizon logs as log(D(lower)/D(upper)).
+        const double change = ((1 - lower).high + x.high + gap2.high * (lower.high + upper.high)) * span.high;
+        return {pole, 2 * log1p(span.high / lower.high) + log1p(change / delta.high) + 2 * pole.high};
     }
 };
 
@@ -242,7 +245,11 @@ struct LogInterval {
             length = log1p(diff * (1 + (last.high + first.high) / (root0.high + root1.high)) / p0.high);
             return;
         }
-        const Wide ratio = p1 / p0;
+        length = log_ratio(p1, p0);
+    }
+
+    __device__ static Wide log_ratio(Wide numerator, Wide denominator) {
+        const Wide ratio = numerator / denominator;
         int exponent;
         double mantissa = frexp(ratio.high, &exponent);
         if (mantissa < 0.7071067811865476) {
@@ -250,7 +257,7 @@ struct LogInterval {
             --exponent;
         }
         const Wide ln2 = Wide::sum(0.6931471805599453, 2.3190468138462996e-17);
-        length = exponent * ln2 + Wide::sum(log(mantissa), ratio.low / ratio.high);
+        return exponent * ln2 + Wide::sum(log(mantissa), ratio.low / ratio.high);
     }
 };
 
@@ -309,12 +316,14 @@ struct RadialPotential {
     __device__ Wide value(Wide u) const { return 1.0 + u * u * (c + u * (d + u * e)); }
 
     __device__ Wide refine(double estimate) const {
-        Wide u = estimate;
-        for (int i = 0; i < 2; ++i) {
-            const Wide slope = u * (2.0 * c + u * (3.0 * d + 4.0 * e * u));
-            u = u - value(u) / slope;
-        }
-        return u;
+        // Revert the local Taylor series once the bracketed solve has
+        // converged in binary64. Only the linear correction needs both
+        // words. The curvature term avoids a second evaluation of U.
+        const Wide u = estimate;
+        const Wide slope = u * (2 * c + u * (3 * d + 4 * e * u));
+        const Wide step = value(u) / slope;
+        const double curvature = fma(estimate, fma(estimate, 6 * e.high, 3 * d.high), c.high);
+        return u - (step + step.high * step.high * curvature / slope.high);
     }
 
     // Near a double root the rounded polynomial can have the wrong
@@ -325,9 +334,39 @@ struct RadialPotential {
         return fabs(estimate) > 8 * DBL_EPSILON * scale ? estimate : value(u).high;
     }
 
+    __device__ Wide minimum_height(const Ray& ray, Wide stationary) const {
+        const double b = stationary.high;
+        if (b <= 0.9) {
+            const double k = b * fma(4 * e.high, b, 1.5 * d.high);
+            return nullpath::motion::critical_potential(ray.a, ray.L, ray.Q, b) -
+                   k * stationary.low * stationary.low;
+        }
+        // At high spin the terms of U(b) can be O(1) while its
+        // minimum is O(1e-34). Evaluate H^2 - K b^2 D in x = 1-b.
+        // Both H and D are small before we form the difference.
+        using nullpath::motion::Compensated;
+        const double a = ray.a, L = ray.L, Q = ray.Q, x = 1 - b;
+        const Compensated spin{a, 0}, axial{L, 0}, one{1, 0}, gap{x, 0};
+        const auto gamma = one + spin * (-a);
+        const auto offset = gamma + (spin * 2 + axial * (-1)) * a;
+        const auto h = gap + gap * b + offset * b * b;
+        const auto delta = gap * x + gamma * (-b) * b;
+        const auto K = spin * a + axial * L + spin * (-2 * L) + Compensated{Q, 0};
+        const auto norm = h * h + K * delta * (-b) * b;
+        // P = U'/u is quadratic. P(1)-P(stationary) factors out
+        // 1-stationary. Recover this distance before forming the
+        // cubic correction for the rounding of b.
+        const Wide at_one = 4 * ((2 * Wide(a) - L) * (Wide(a) - L) + (1 - Wide(a) * a) * Q);
+        const Wide distance = at_one / (3 * d + 4 * e * (1 + stationary));
+        const Wide shift = x - distance;
+        const Wide curvature = stationary * (1.5 * d + 4 * e * stationary);
+        const Wide cubic = d + 4 * e * stationary;
+        return (norm.main + norm.residual) - shift * shift * (curvature - shift * cubic);
+    }
+
     // Use bracketed Halley steps to find the one reachable zero. Near capture
     // the quadratic at the minimum gives both a seed and a length scale.
-    __device__ Wide turning_point(Wide stationary, Wide height, double side, double horizon) const {
+    __device__ TurnMap turning_point(Wide stationary, Wide height, double side, double horizon) const {
         // Near a double zero the distance from the minimum is much
         // better conditioned than the radius. Solve for this distance
         // using U(b+x)=U(b)+x^2 (k+j x+e x^2).
@@ -341,9 +380,11 @@ struct RadialPotential {
                 x = x - f / df;
             }
             const Wide v = stationary + x;
+            // Differentiating in x avoids losing the root separation
+            // when v and the stationary point round to the same value.
             if (v.high > 0 && v.high <= horizon && side * x.high > 0 &&
                 fabs(value(v).high) < 64 * DBL_EPSILON * DBL_EPSILON)
-                return v;
+                return turn_map(v, side, side * x * (2 * k + x * (3 * j + 4 * x * e)));
         }
         const double b = stationary.high, barrier = height.high;
         const double k = b * fma(4 * e.high, b, 1.5 * d.high);
@@ -365,15 +406,15 @@ struct RadialPotential {
             u = lo < next && next < hi ? next : (lo + hi) * 0.5;
             if (u == lo || u == hi) break;
         }
-        return refine(u);
+        const Wide v = refine(u);
+        return turn_map(v, side, side * v * (2 * c + v * (3 * d + 4 * e * v)));
     }
 
     // U(v+s x) = x(A + B x + C x^2 + e x^3). Match the first two
     // terms with x(x+g), g=A/B. In the log coordinate the first order
     // variation of d tau/dy vanishes. For a well separated root use
     // x=y^2 instead, eliminating the hyperbolic functions entirely.
-    __device__ TurnMap turn_map(Wide v, double side) const {
-        const Wide A = side * v * (2 * c + v * (3 * d + 4 * e * v));
+    __device__ TurnMap turn_map(Wide v, double side, Wide A) const {
         const Wide B = c + v * (3 * d + 6 * e * v);
         const double C = side * (d + 4 * e * v).high;
         const Wide g = B.high * v.high > A.high ? A / B : Wide(0);
@@ -383,18 +424,22 @@ struct RadialPotential {
 
     // H^2-U = K u^2 D, where K=d/2, H=1+a(a-L)u^2 and D=1-2u+a^2 u^2.
     // A single evaluation of H-sign(H)*sqrt(U), rationalized, supplies
-    // both pole-free residuals. Integrate all moments on the same nodes.
+    // all three residuals. For J = K/(H + sign(H) W), the regular
+    // part of the affine rate is D J - a(a-L) = (1 - sign(H) W)/u^2.
     template <class Map>
-    __device__ RadialPath segment(Orbit orbit, const Ray& ray, Wide lower, Wide upper, Wide start, Wide length,
-                                  Wide rate, double bend, Map map) const {
+    __device__ __forceinline__ RadialPath segment(Orbit orbit, const Ray& ray, Wide lower, Wide upper,
+                                                 Wide start, Wide length, Wide rate, double bend, Map map) const {
         const double lo = lower.high, hi = upper.high;
         if ((upper - lower) == 0) return {orbit, 0, 0, 0, 0, 0};
-        // On short legs away from infinity integrate (hi/u)^2-1.
-        // This keeps the error estimate dimensionless. At small u,
-        // use the analytic pole rather than subtracting nearby radii.
-        enum class AffineRule { SubtractPole, SubtractConstant };
-        const auto rule =
-            hi >= 0.125 && lo > 0.75 * hi ? AffineRule::SubtractConstant : AffineRule::SubtractPole;
+        const double gap2 = (1 - ray.a) * (1 + ray.a);
+        const double radial_shift = ray.a * (ray.a - ray.L);
+        // Only the outer region reaches u=0. On the inner branch a
+        // large radial velocity would make the subtracted pole much
+        // larger than the entire affine distance. Subtract 1/hi^2 there.
+        enum class AffineRule { RemovePole, RemoveConstant };
+        const auto rule = orbit == Orbit::InnerCubic || orbit == Orbit::InnerQuartic
+                              ? AffineRule::RemoveConstant
+                              : AffineRule::RemovePole;
         // For nearly maximal spin H can be very small. Carry 1-u
         // from the local coordinate instead of subtracting a rounded u.
         const double a = ray.a, offset = (1 + Wide(a) * (Wide(a) - ray.L)).high;
@@ -406,16 +451,19 @@ struct RadialPotential {
             const double dt = p.rate * jacobian;
             const double u = p.u;
             const double h = fma(offset, u * u, p.gap * (1 + u));
-            const double j = 0.5 * d.high * u / (h + sign * p.w);
-            const double drag =
-                hi < 0.125 ? u * fma(-a * ray.L, u, 2.0) / fma(u, fma(a * a, u, -2.0), 1.0) : fma(u, j, -1.0);
-            const double affine = rule == AffineRule::SubtractConstant
+            const double j = 0.5 * d.high / (h + sign * p.w);
+            const double delta = fma(-gap2, u * u, p.gap * p.gap);
+            const double drag = hi < 0.125 ? u * fma(-a * ray.L, u, 2.0) / delta : fma(u * u, j, -1.0);
+            const double affine = rule == AffineRule::RemoveConstant
                                       ? (hi - u) * (hi + u) / (u * u)
-                                      : -fma(u, fma(u, e.high, d.high), c.high) / (1 + p.w);
-            return Moments{p.residual * jacobian, dt * drag, lo == 0 ? 0.0 : 2 * j * dt,
+                                      : fma(delta, j, -radial_shift);
+            return Moments{p.residual * jacobian, dt * drag, lo == 0 ? 0.0 : 2 * u * j * dt,
                            lo == 0 ? 0.0 : affine * dt};
         };
-        auto moments = integrate(start.high, length.high, sample);
+        // On broad direct arcs |c| du^2 estimates the first change in
+        // U from infinity. Begin with two panels when it is substantial.
+        const int divisions = bend < 0 && fabs(c.high) * length.high * length.high > 0.65 ? 2 : 1;
+        auto moments = integrate(start.high, length.high, sample, divisions);
         moments.time = rate * length.high + moments.time;
         // Retain both limits when converting a long hyperbolic interval
         // to a polar phase. Products of two low parts are negligible.
@@ -424,12 +472,13 @@ struct RadialPotential {
             const double left = map(start.high).rate;
             moments.time = moments.time + fma(length.low, right, start.low * (right - left));
         }
+        if (lo == 0 && hi < 0.125) return {orbit, moments.time, a * moments.drag, INFINITY, 0, 0};
         const auto poles = Horizons(a).between(lower, upper);
-        const double drag = a * (moments.drag + (hi < 0.125 ? 0.0 : sign * poles.rotation));
-        if (lo == 0) return {orbit, moments.time, drag, INFINITY, INFINITY, 0};
-        const double affine = rule == AffineRule::SubtractConstant
-                                  ? ((moments.time + moments.affine) / (Wide(hi) * hi)).high
-                                  : ((upper - lower) / (upper * lower) + moments.affine).high;
+        const Wide drag = a * (moments.drag + (hi < 0.125 ? Wide(0) : sign * poles.rotation));
+        if (lo == 0) return {orbit, moments.time, drag, INFINITY, 0, 0};
+        const Wide affine = rule == AffineRule::RemoveConstant
+                                ? (moments.time + moments.affine) / (Wide(hi) * hi)
+                                : sign * (upper - lower) / (upper * lower) + moments.affine;
         const double delay = sign * poles.delay + moments.delay;
         return {orbit, moments.time, drag, delay, affine, 0};
     }
@@ -437,15 +486,42 @@ struct RadialPotential {
     template <class Target>
     __device__ __forceinline__ RadialPath monotone(Orbit orbit, const Ray& ray, Wide b, Wide height,
                                                    double horizon, Target target) const {
-        // U(b+x) = U(b) + x^2 (k + j x + e x^2) at its minimum b.
         if (height.high >= 0.1) {
+            const double limit = ray.su > 0 ? nextafter(horizon, 0.0) : 0;
+            const double far = std::is_same_v<Target, AtTime> ? limit : ray.uf;
+            const double inner = fmax(ray.u0, far);
+            // Even without a minimum outside the horizon, U may become
+            // very small. In t = -log(1-u), evaluate U/(1-u)^2 directly.
+            // Factor (1+u)^2 - 4u^2 = (1-u)(1+3u) first for K near 4.
+            if (inner > 0.75 && (*this)(inner) < 0.125) {
+                const Wide a = ray.a, K = 0.5 * d;
+                const Wide offset = 1 + a * (a - ray.L);
+                const double edge = (offset * offset + K * (1 - a * a)).high;
+                auto map = [&](double t) {
+                    const double x = exp(-t), u = t < 0.5 ? -expm1(-t) : 1 - x;
+                    const double z = u / x;
+                    const double tail = fma(z * z, edge, 2 * (1 + u) * (offset.high / x));
+                    const double norm = fma(u * u, (4 - K).high + tail, x * (1 + 3 * u));
+                    const double rate = rsqrt(norm);
+                    return Node{u, x, x * (norm * rate), rate, rate - 1};
+                };
+                double end = ray.uf;
+                if constexpr (std::is_same_v<Target, AtTime>) {
+                    const double y = invert_time(-ray.su * log1p(-ray.u0), -ray.su * log1p(-limit),
+                                                 target.elapsed.high, [&](double t) { return map(ray.su * t); });
+                    if (!isfinite(y)) return rejected(Orbit::BeyondExterior);
+                    target.u = end = -expm1(-ray.su * y);
+                }
+                const double lo = fmin(ray.u0, end), hi = fmax(ray.u0, end);
+                const Wide length = LogInterval::log_ratio(1 - Wide(lo), 1 - Wide(hi));
+                return segment(orbit, ray, lo, hi, -log1p(-lo), length, 1, 0, map);
+            }
             double end = ray.uf;
             auto map = [&](double u) {
                 const double p = u * u * fma(u, fma(u, e.high, d.high), c.high);
                 return normalized(u, 1 - u, 1, 1, p);
             };
             if constexpr (std::is_same_v<Target, AtTime>) {
-                const double limit = ray.su > 0 ? nextafter(horizon, 0.0) : 0;
                 const double y = invert_time(ray.su * ray.u0, ray.su * limit, target.elapsed.high,
                                              [&](double t) { return map(ray.su * t); });
                 if (!isfinite(y)) return rejected(Orbit::BeyondExterior);
@@ -459,15 +535,42 @@ struct RadialPotential {
             return segment(orbit, ray, lo, hi, lo, Wide(hi) - lo, 1, bend, map);
         }
 
+        // U(b+x) = height + x^2 (k + j x + e x^2). Factor out the
+        // actual conjugate pair so the logarithmic map leaves just a
+        // quadratic under the radical, even for tiny positive minima.
+        // Solve (z-k)(z^2-4e*height) = j^2*height on z >= k. Here
+        // e <= 0, so the cubic increases and is convex on this branch.
         const Wide k = b * (4 * e * b + 1.5 * d);
-        const Wide width2 = height / k;
-        const Wide rate = 1 / nullpath::motion::positive_root(k);
-        const double j = (4 * e * b + d).high;
+        const Wide j = 4 * e * b + d;
+        const Wide f = 4 * e * height;
+        const Wide rhs = j * j * height;
+        // The tangent at k and the cube root both bound z-k above.
+        // Avoid the ill-conditioned tangent when k is tiny.
+        double z0 = k.high;
+        if (rhs.high > k.high * (k.high * k.high - f.high)) z0 += cbrt(rhs.high);
+        for (int i = 0; i < 8; ++i) {
+            const double d0 = fma(z0, z0, -f.high), shift = z0 - k.high;
+            const double dz = fma(shift, d0, -rhs.high) / fma(2 * z0, shift, d0);
+            z0 -= dz;
+            if (fabs(dz) <= 1e-12 * z0) break;
+        }
+        const Wide z = z0 - ((z0 - k) * (Wide(z0) * z0 - f) - rhs) / (3 * z0 * z0 - 2 * k.high * z0 - f.high);
+        // U = (x^2 - 2*shift*x + product) (constant + B*x + e*x^2).
+        // Recenter both factors at the midpoint of the conjugate pair.
+        const Wide difference = nullpath::motion::positive_root(z * z - f);
+        const Wide constant = 0.5 * (z + difference);
+        const Wide product = height / constant;
+        const Wide shift = 0.5 * j * product / difference;
+        const Wide width2 = product - shift * shift;
+        b = b + shift;
+        const Wide model = constant + shift * (j + 3 * e * shift);
+        const Wide rate = 1 / nullpath::motion::positive_root(model);
+        const double linear = ((j + 4 * e * shift) / model).high;
+        const double quadratic = e.high / model.high;
         Wide end = ray.uf;
         auto at = [&](double x, double model_speed) {
-            const double rest = fma(x, e.high, j);
             return normalized(b.high + x, (1 - b).high - x, model_speed, rate.high,
-                              x * x * x * rest / fma(x * x, k.high, height.high));
+                              x * fma(x, quadratic, linear));
         };
         if constexpr (std::is_same_v<Target, AtTime>) {
             const double limit = ray.su > 0 ? nextafter(horizon, 0.0) : 0;
@@ -489,7 +592,7 @@ struct RadialPotential {
             auto map = [&](double t) {
                 const double p = log.far * exp(-t);
                 const double x = 0.5 * (p - width2.high / p);
-                return at(side * x, (p - x) * (k.high * rate.high));
+                return at(side * x, (p - x) * (model.high * rate.high));
             };
             return segment(orbit, ray, side < 0 ? far : near, side < 0 ? near : far, 0, log.length, rate, 0, map);
         };
@@ -526,7 +629,7 @@ struct RadialPotential {
             if (lo == hi.high) return {Orbit::Radial, 0, 0, 0, 0, 0};
             const Wide time = hi - lo;
             const auto poles = Horizons(ray.a).between(lo, hi);
-            const double affine = lo == 0 ? INFINITY : (time / (hi * lo)).high;
+            const Wide affine = lo == 0 ? Wide(0) : time / (hi * lo);
             return {Orbit::Radial, time, ray.a * (poles.rotation - time.high), poles.delay, affine, 0};
         }
 
@@ -542,10 +645,7 @@ struct RadialPotential {
         if (fabs(height.high) < 1e-8) {
             // The linear term vanishes at the stationary point. Move
             // the compensated value at its high word to the true minimum.
-            const double b = stationary.high;
-            const double k = b * fma(4 * c4, b, 1.5 * c3);
-            height = nullpath::motion::critical_potential(ray.a, ray.L, ray.Q, b) -
-                     k * stationary.low * stationary.low;
+            height = minimum_height(ray, stationary);
         }
         const double barrier = height.high;
         // Only the cubic rounding remainder is unresolved after the
@@ -569,8 +669,8 @@ struct RadialPotential {
         // The minimum separates the two allowed intervals. Only the
         // root on the launch side can be visited by this photon.
         const double side = u0 < minimum ? -1.0 : 1.0;
-        const Wide turn = turning_point(stationary, height, side, horizon);
-        const TurnMap map = turn_map(turn, side);
+        const TurnMap map = turning_point(stationary, height, side, horizon);
+        const Wide turn = map.turn;
         if (!(turn.high > 0 && map.slope > 0)) return rejected(Orbit::Critical);
         if (side * (u0 - turn.high) < 0) return rejected(Orbit::Forbidden);
         if (side * (uf - turn.high) < 0) return rejected(uf == 0 ? Orbit::Captured : Orbit::Forbidden);
@@ -667,7 +767,9 @@ struct RadialPotential {
 constexpr double pi = 3.14159265358979323846;
 
 struct PolarPath {
-    double mu, azimuth, mu2_integral;
+    double mu;
+    Wide azimuth;
+    double mu2_integral;
     int turns;
 };
 
@@ -719,24 +821,25 @@ __constant__ double reciprocal_even[] = {
 // argument of an ellipse. Subtract it analytically, leaving three
 // smooth integrals over the same arc, including for very small L.
 struct Oscillation {
-    // The worst omitted weight at this cutoff after 48 terms is
-    // below 2e-22. Larger k uses direct quadrature.
-    static constexpr double series_limit = 0.375;
-    Wide scale;
+    // The series uses the root mean square phase speed as the unit
+    // of frequency. The local correction and quadrature use scale.
+    enum class Rule { CenteredSeries, Quadrature };
+    Wide scale, frequency;
     double bottom, span, beta, k, min_rate2;
 
-    __device__ Oscillation(const Ray& ray, Wide c) : scale(0) {
+    __device__ Oscillation(const Ray& ray, Wide c) : scale(0), frequency(0) {
         const Wide a2 = Wide(ray.a) * ray.a;
         if (ray.Q >= 0) {
             const Wide gap = nullpath::motion::positive_root(c * c + 4 * a2 * ray.Q);
             const Wide top = c.high < 0 ? 2 * ray.Q / (gap - c) : (gap + c) / (2 * a2);
-            const Wide frequency2 = a2 + 0.5 * (gap - c);
-            scale = nullpath::motion::positive_root(frequency2);
+            const Wide scale2 = a2 + 0.5 * (gap - c);
+            scale = nullpath::motion::positive_root(scale2);
+            frequency = nullpath::motion::positive_root((3 * gap - c) * 0.25);
             bottom = 0;
             span = top.high;
             beta = ray.L / scale.high;
-            k = a2.high / frequency2.high;
-            min_rate2 = ray.Q / (span * frequency2.high);
+            k = a2.high / scale2.high;
+            min_rate2 = ray.Q / (span * scale2.high);
         } else {
             // For a vortical ray near the spin axis solve for the
             // extrema of 1-mu^2. Their separation can be much smaller
@@ -745,6 +848,7 @@ struct Oscillation {
             const Wide product = 2 * Wide(ray.a) * ray.L;
             const Wide gap = nullpath::motion::positive_root((sum - product) * (sum + product));
             const Wide top = (gap + c) / (2 * a2);
+            frequency = nullpath::motion::positive_root(c * 0.5);
             scale = fabs(ray.a);
             bottom = (-ray.Q / (a2 * top)).high;
             span = (gap / a2).high;
@@ -792,41 +896,56 @@ struct Oscillation {
             const double precession = k * dt / (1 + rate);
             return Moments{g * precession, precession, dt * fma(span, point.c * point.c, bottom), 0};
         });
-        return {values.time.high, values.drag, values.delay};
+        return {values.time.high, values.drag.high, values.delay};
     }
 
-    // I_j = integral g^j dtheta. Integration by parts gives each I_j
-    // from the preceding two and a boundary term. Accumulate the
-    // binomial series for time, azimuth and integral mu^2 simultaneously.
+    __device__ double mean_offset() const { return k * (1 - 0.5 * amplitude_fraction()); }
+
+    // m <= 3/11 bounds both ratios d and r below by zero and above
+    // by 3/8. The binomial weight at order 49 is then below 2e-22.
+    __device__ Rule rule() const {
+        return mean_offset() <= 3.0 / 11 ? Rule::CenteredSeries : Rule::Quadrature;
+    }
+
+    __device__ Wide time_scale() const { return rule() == Rule::CenteredSeries ? frequency : scale; }
+
+    // Set z = -cos(2 theta). Then v^2 = (1-m)(1-d z) and
+    // k g = (1-m)(r+d z). Integrate powers of z by parts. For the
+    // smooth azimuth use the divided difference of (1-y)^(-1/2)
+    // at y = d z and -r. No subtraction of two nearly equal rates.
     __device__ PolarIntegrals integrals(Angle start, const PolarArc& arc) const {
-        if (k > series_limit) return quadrature(start, arc.angle.high);
-        const double b = beta * beta, h = amplitude_fraction();
+        if (rule() == Rule::Quadrature) return quadrature(start, arc.angle.high);
         const Angle end = arc.end;
-        const double g0 = fma(b, start.c * start.c, start.s * start.s);
-        const double g1 = fma(b, end.c * end.c, end.s * end.s);
-        // sin(t1)cos(t1)-sin(t0)cos(t0) = sin(t1-t0)cos(t1+t0).
-        // Use differences throughout so short arcs keep their length.
-        const double change = h * arc.rotation.s;
-        const double dg = change * fma(start.c, end.s, start.s * end.c);
-        double boundary = change * fma(start.c, end.c, -start.s * end.s);
-        double left = h * start.s * start.c;
+        const double z0 = fma(start.s, start.s, -start.c * start.c);
+        const double z1 = fma(end.s, end.s, -end.c * end.c);
+        // Keep the boundary terms as differences even on short arcs.
+        const double dz = 2 * arc.rotation.s * fma(start.c, end.s, start.s * end.c);
+        double boundary = arc.rotation.s * fma(start.c, end.c, -start.s * end.s);
+        double left = start.s * start.c;
         double older = 0, moment = arc.angle.high;
-        double weight = 1;
+        const double inverse = 1 / (1 - mean_offset());
+        const double r = mean_offset() * inverse;
+        const double d = 0.5 * k * amplitude_fraction() * inverse;
+        double weight = 1, bound = 1, divided = 0;
         PolarIntegrals sum{};
 #pragma unroll 1
         for (const double inv : reciprocal_even) {
-            const double next =
-                fma((1 - inv) * (1 + b), moment, fma(-(1 - 2 * inv) * b, older, -inv * boundary));
-            sum.latitude = fma(weight, fma(bottom - 1, next, moment), sum.latitude);
-            weight *= k * (1 - inv);
+            const double next = fma(1 - 2 * inv, older, -2 * inv * boundary);
+            sum.latitude = fma(weight, fma(0.5 * span, moment - next, bottom * moment), sum.latitude);
+            divided = (1 - inv) * fma(-r, divided, weight * moment);
+            sum.precession += divided;
+            weight *= d * (1 - inv);
             sum.correction = fma(weight, next, sum.correction);
-            sum.precession = fma(weight, moment, sum.precession);
-            if (weight < 2e-18) break;
+            bound *= r * (1 - inv);
+            if (bound < 2e-18) break;
             older = moment;
             moment = next;
-            boundary = fma(g1, boundary, dg * left);
-            left *= g0;
+            boundary = fma(z1, boundary, dz * left);
+            left *= z0;
         }
+        const double conversion = scale.high / frequency.high;
+        sum.latitude *= conversion;
+        sum.precession *= k * inverse * conversion;
         return sum;
     }
 
@@ -838,8 +957,10 @@ struct Oscillation {
         const int troughs = bottom == 0 ? 0 : arc.extrema({-start.s, start.c}, {-arc.end.s, arc.end.c}, half);
         const double dot = fma(start.s, arc.end.s, beta * beta * start.c * arc.end.c);
         const double angle = atan2(beta * parity * arc.rotation.s, parity * dot);
-        const double azimuth =
-            beta == 0 ? peaks * pi : fma(copysign(double(half), beta), pi, fma(beta, values.precession, angle));
+        const Wide half_turn = Wide::sum(pi, 1.2246467991473532e-16);
+        const Wide azimuth = beta == 0 ? peaks * half_turn
+                                       : copysign(double(half), beta) * half_turn +
+                                             Wide::sum(angle, beta * values.precession);
         return {mu, azimuth, values.latitude / scale.high, peaks + troughs};
     }
 
@@ -926,13 +1047,14 @@ struct Oscillation {
     // of the phase into the final rotation, even after many turns.
     __device__ PolarPath advance(const Ray& ray, Wide elapsed) const {
         const Angle start = at(ray.mu0, ray);
-        const Wide total = scale * elapsed;
+        const Wide total = time_scale() * elapsed;
         if (!(total.high <= 1e9)) return {NAN, NAN, NAN, 0};
-        const double mean = 0.5 * k * (1 + beta * beta);
+        const double mean = mean_offset();
         const double start_rate = sqrt(rate_squared(start.c));
         const double variation = k * amplitude_fraction();
-        Wide delta = k <= series_limit
-                         ? total - total.high * mean / (1 + sqrt(1 - mean))
+        const double conversion = rule() == Rule::CenteredSeries ? scale.high / frequency.high : 1;
+        Wide delta = rule() == Rule::CenteredSeries
+                         ? total
                          : total * start_rate /
                                (1 + 0.5 * total.high * fmax(0.0, variation * start.s * start.c / start_rate));
         for (int i = 0; i < 8; ++i) {
@@ -953,7 +1075,7 @@ struct Oscillation {
             }
             const PolarArc arc{delta, rotation, start.rotate(rotation)};
             auto values = integrals(start, arc);
-            const double residual = (delta - total).high + values.correction;
+            const double residual = ((delta - total).high + values.correction) * conversion;
             const double rate2 = rate_squared(arc.end.c);
             const double rate = sqrt(rate2);
             // The first omitted term in the local integrals scales
@@ -995,9 +1117,10 @@ __device__ Endpoint coordinates(const Ray& ray, const RadialPath& path, const Po
     if (!(fabs(polar.mu) <= 1)) return invalid_endpoint(Orbit::PolarLimit);
     if (path.mino_time == 0) return {path.orbit, path.turns, 0, 0, ray.mu0, 0, 0, 0};
 
-    const double affine = path.affine + ray.a * ray.a * polar.mu2_integral;
-    const double t = affine + path.delay;
-    const double phi = path.drag + polar.azimuth;
+    const Wide lambda = path.affine + ray.a * ray.a * polar.mu2_integral;
+    const double affine = ray.u0 == 0 || ray.uf == 0 ? INFINITY : lambda.high;
+    const double t = ray.u0 == 0 || ray.uf == 0 ? INFINITY : (lambda + path.delay).high;
+    const double phi = (polar.azimuth + path.drag).high;
     if (!isfinite(phi) || !(affine > 0) || isnan(t) ||
         (ray.u0 > 0 && ray.uf > 0 && (!isfinite(affine) || !isfinite(t))))
         return invalid_endpoint(Orbit::IntegrationLimit);
@@ -1035,7 +1158,7 @@ __device__ __forceinline__ Crossing solve(const LatitudeRay& query) {
         arc.extrema({-start.s, start.c}, {-arc.end.s, arc.end.c}, int(nearbyint(arc.angle.high / pi))) != 0)
         return {NAN, invalid_endpoint(Orbit::PolarLimit)};
     const auto values = motion.integrals(start, arc);
-    const Wide time = (arc.angle + values.correction) / motion.scale;
+    const Wide time = (arc.angle + values.correction) / motion.time_scale();
     if (!(time.high > 0 && isfinite(time.high))) return {NAN, invalid_endpoint(Orbit::BeyondExterior)};
     const auto polar = motion.coordinates(start, arc, values, query.target);
     Wide predicted = 0;
@@ -1054,9 +1177,9 @@ __device__ __forceinline__ Crossing solve(const LatitudeRay& query) {
         const Wide gap = 1 - predicted;
         const double delta = (gap * gap - (1 - Wide(ray.a) * ray.a) * predicted * predicted).high;
         const double h = (1 + Wide(ray.a) * (Wide(ray.a) - ray.L) * predicted * predicted).high;
-        path.affine += dtau / (u * u);
+        path.affine = path.affine + dtau / (u * u);
         path.delay += dtau * 2 * h / (u * delta);
-        path.drag += dtau * ray.a * u * (2 - ray.a * ray.L * u) / delta;
+        path.drag = path.drag + dtau * ray.a * u * (2 - ray.a * ray.L * u) / delta;
     }
     path.mino_time = time;
     ray.uf = finish;

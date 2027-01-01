@@ -233,10 +233,11 @@ static int check_sensitive_samples() {
 }
 
 // Independent quadrature in u or sqrt(u_turn-u) and Jacobi addition
-// for the angle. The last two Q values are adjacent at the largest
-// binary64 spin below one. They give opposite sides of the shadow.
+// for the angle. The two Q values at the largest binary64 spin below
+// one are adjacent and give opposite sides of the shadow.
 static int check_sensitive_endpoints() {
     const double spin = std::nextafter(1., 0.);
+    constexpr double rapid = 1 - 0x1p-40;
     const Ray rays[] = {
         {.04, .08, .96, .9, 1e-8, 56, 1, -1, Branch::AfterTurn},
         {.04, .08, .96, .9, -1e-8, 56, 1, -1, Branch::AfterTurn},
@@ -245,7 +246,18 @@ static int check_sensitive_endpoints() {
         {.01, .62, .5, .95, .1, -1e-40, 1, -1, Branch::Direct},
         {.05, .5, .9999999999999999, .9, 3.3306690738754695e-17, -.8099999999999998, 1, -1, Branch::Direct},
         {.035, .06, .1, spin, 2.0000000091848977, 2.620065943516228, 1, -1, Branch::AfterTurn},
-        {.035, .999999968374458, .1, spin, 2.0000000091848977, 2.6200659435162277, 1, -1, Branch::Direct}};
+        {.035, .999999968374458, .1, spin, 2.0000000091848977, 2.6200659435162277, 1, -1, Branch::Direct},
+        // No exterior minimum. U' has a complex pair in the first case
+        // and a minimum beyond the horizon in the second. Integrating
+        // directly in u at 55 and 86 decimal digits gave the same doubles.
+        {.03125, .9921875, 0, rapid, 1.99609375, 3, 1, 1, Branch::Direct},
+        {.03125, .9921875, 0, -rapid, -1.99609375, 1.5, 1, 1, Branch::Direct},
+        // Exterior minima of height 0.08019 and 0.12024.
+        {.03125, .5, 0, .5, -1, 25, 1, 1, Branch::Direct},
+        {.03125, .5, 0, .5, -1, 24, 1, 1, Branch::Direct},
+        // Inside the radial barrier, the distance in affine time is
+        // much smaller than the difference of the endpoint radii.
+        {.65625, .6875, 0, -.9, 0x1p20, 3, 1, 1, Branch::Direct}};
     const Endpoint expected[] = {{Orbit::OuterQuartic, 1, 1, .4187928249659294, -.9589691373643734,
                                   3.270268930816196, 46.83938239103107, 37.302959556812986},
                                  {Orbit::OuterQuartic, 1, 1, .4187928251230072, -.9589691370289084,
@@ -261,7 +273,17 @@ static int check_sensitive_endpoints() {
                                  {Orbit::OuterQuartic, 1, 87, 108.94487012368387, -.44487250205351964,
                                   2408835037.239632, 4817670339.035109, 178.19151913479195},
                                  {Orbit::MixedQuartic, 0, 68, 85.2259567364171, .2743089184754418,
-                                  2509582461.921541, 5019165121.903612, 132.42576958372285}};
+                                  2509582461.921541, 5019165121.903612, 132.42576958372285},
+                                 {Orbit::MixedQuartic, 0, 4, 5.412305930602251, .6741315512223088,
+                                  285.70883951153803, 621.1822721133343, 39.13585542069377},
+                                 {Orbit::MixedQuartic, 0, 2, 3.5191100882244437, .5590316478548515,
+                                  -181.31327152447233, 409.1886871856211, 35.757272014925334},
+                                 {Orbit::MixedQuartic, 0, 1, .8830272034695307, -.9610724404386704,
+                                  -2.868123159525598, 56.30800547243299, 36.14545213418736},
+                                 {Orbit::MixedQuartic, 0, 1, .8096208010326958, -.7762528400263523,
+                                  -2.4362844099030547, 54.076053857886606, 35.31552279373424},
+                                 {Orbit::InnerQuartic, 0, 0, 7.577406339611998e-8, 1.311064785131123e-7,
+                                  -1.4840358856047169, 5.143523886111697, 1.6812874329771874e-7}};
     constexpr int count = sizeof(rays) / sizeof(Ray);
     static_assert(sizeof(expected) / sizeof(Endpoint) == count);
     Endpoint results[count];
@@ -528,7 +550,7 @@ static int check_quadrature() {
         for (size_t j = 0; j < values.size(); ++j) {
             const double ref = expected[i][j];
             const double error = fabs(values[j] - ref) / fmax(1.0, fabs(ref));
-            if (!(error < 3e-14)) {
+            if (!(error < 2e-15)) {
                 std::printf("[fail] Endpoint %zu, field %zu, scaled error %.3g\n", i + 1, j, error);
                 ++errors;
             }

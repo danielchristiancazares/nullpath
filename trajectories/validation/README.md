@@ -32,7 +32,7 @@ make SM=80 test
 
 The example starts at 100 M, turns near 4.97 M and returns outward. The inverse radius 0.1 selects the initial direction. The grid controls how far the solver follows the photon. The example ends at affine parameter 110, before the photon returns to 10 M.
 
-The [CPU solver](hamiltonian.c) expands Hamilton’s equations in affine time to order 20, evolving r, μ, pᵣ, pμ, t and φ. It shortens the last step to end at each requested sample. [CUDA](../cuda/affine.cuh) advances u and μ in Mino time with the Biermann–Weierstrass formula. It [moves the quadrature nodes](../../docs/KERR_ENDPOINTS.md#choose-the-step-and-the-quadrature-nodes-together) according to the distances to the horizon, infinity and the spin axis. It integrates the affine interval with 16 Gauss–Legendre nodes and uses the remaining interval to correct the step. Both solvers calculate the same five fields at the same binary64 times.
+The [CPU solver](hamiltonian.c) expands Hamilton’s equations in affine time to order 20, evolving r, μ, pᵣ, pμ, t and φ. It shortens the last step to end at each requested sample. [CUDA](../cuda/affine.cuh) advances u and μ in Mino time with the Biermann–Weierstrass formula. It [moves the quadrature nodes](../../docs/KERR_ENDPOINTS.md#choose-the-step-and-the-quadrature-nodes-together) according to the distances to the horizon, infinity and the spin axis. It uses 16 Gauss–Legendre nodes for full steps and eight for short corrections. Both solvers calculate the same five fields at the same binary64 times.
 
 The default profile checks absolute and relative tolerances and limits differences to two units in the last place (ULPs). The `bitexact` profile requires identical binary64 representations, including signed zeros. Both reject nonfinite values. The tests run in a fresh subdirectory of `build/`. Manual runs write their settings and results to `runs/`. When a comparison fails, `fail_windows/` holds the values around the first mismatch. Each validation recomputes the trajectory. Use `init` to create a fresh run. Version 2 of the manifest omits the old external solver fields.
 
@@ -56,10 +56,10 @@ The CUDA build targeted `SM=80`. The camera test classified all 384 photons corr
 | Check | Result |
 | --- | --- |
 | Carlson integrals and identities | 15,012 passed |
-| Independent endpoints near the axis and the capture boundary | 291 passed with maximum scaled error 7.33 × 10⁻¹⁵ |
+| Independent endpoints near the axis and the capture boundary | 291 passed with maximum scaled error 5.10 × 10⁻¹⁶ |
 | Uniform grid through a radial turn | All five fields at 4,096 times matched the CPU solver bit for bit |
 | 56 rays at 893 prescribed affine times | All 3,572 coordinates matched the rounded Hamiltonian solutions |
-| The same 56 rays at prescribed radii | Maximum scaled absolute error of 3.04 × 10⁻¹⁶ across 224 coordinates |
+| The same 56 rays at prescribed radii | Maximum scaled absolute error of 2.22 × 10⁻¹⁶ across 224 coordinates |
 
 The endpoint tests also cover the nearest binary64 values of Q on both sides of two critical orbits at 3 M. For zero spin use L = 2 and Q = 23 at the boundary. For spin 0.9 use L = −1.8 and Q = 27. The smaller neighboring value plunges and the larger one returns. The solver reports the double root itself as critical.
 
@@ -67,7 +67,7 @@ The [CUDA tests](../tests/endpoints.cu) also sample those four neighbors at pres
 
 ## Additional endpoints
 
-The [supplementary table](test_data/endpoint_quadrature.csv) contains the 291 rays in the numerical guide. After the group name, each row gives the nine inputs to `--radius`, followed by the reference values of Mino time, μ, unwrapped φ, t and λ. The CUDA tests read the table on every run. They check the requested branch and require each scaled error to stay below 3 × 10⁻¹⁴. These rays are separate from the Hamiltonian study. To send all the inputs to the solver on Linux, run the following commands from the repository root.
+The [supplementary table](test_data/endpoint_quadrature.csv) contains the 291 rays in the numerical guide. After the group name, each row gives the nine inputs to `--radius`, followed by the reference values of Mino time, μ, unwrapped φ, t and λ. The CUDA tests read the table on every run. They check the requested branch and require each scaled error to stay below 2 × 10⁻¹⁵. These rays are separate from the Hamiltonian study. To send all the inputs to the solver on Linux, run the following commands from the repository root.
 
 ```sh
 make SM=80 trajectories
