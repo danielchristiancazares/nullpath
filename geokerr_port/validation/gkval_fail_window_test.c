@@ -9,14 +9,14 @@
 #include <string.h>
 
 // Stub adapter accessors to satisfy linker when pulling in gkval_validator.o.
-int gkval_geokerr_get_grid_info(const gkval_solver_t* solver, double* lam0, double* dlam) {
+int gkval_reference_get_grid_info(const gkval_solver_t* solver, double* lam0, double* dlam) {
     (void)solver;
     if (lam0) *lam0 = 0.0;
     if (dlam) *dlam = 0.0;
     return GKVAL_SUCCESS;
 }
 
-int gkval_geokerr_get_tp_indices(const gkval_solver_t* solver, int* tpmi, int* tpri) {
+int gkval_reference_get_tp_indices(const gkval_solver_t* solver, int* tpmi, int* tpri) {
     (void)solver;
     if (tpmi) *tpmi = 0;
     if (tpri) *tpri = 0;

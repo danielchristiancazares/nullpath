@@ -118,9 +118,18 @@ __device__ inline Sample affine_sample(Wide u, Wide mu, Wide a, Wide L, Wide Q,
             limit = fmin(limit, fraction * sine * r*r / frequency);
         }
         if (!(limit > 0.0)) return invalid;
-        if (remaining.high <= limit) return extrapolate(photon, s, remaining);
-        s = extrapolate(photon, s, limit);
-        remaining = remaining - limit;
+        const Wide h = remaining.high <= limit ? remaining : Wide(limit);
+        Sample next = extrapolate(photon, s, h);
+        // With L = 0 the continuous azimuth rate contains only frame
+        // dragging. Passing through a pole also changes the meridian by pi.
+        // A vortical orbit has a second, nonaxial latitude extremum.
+        if (L == 0 && s.w.high*next.w.high < 0 &&
+            (Q.high >= 0 || 2*next.mu.high*next.mu.high > 1-Q.high/(a.high*a.high))) {
+            next.phi = next.phi + Wide::sum(3.141592653589793, 1.2246467991473532e-16);
+        }
+        if (remaining.high <= limit) return next;
+        s = next;
+        remaining = remaining - h;
     }
     return invalid;
 }

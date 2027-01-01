@@ -41,15 +41,21 @@ def amplitude(v, m):
     return chi
 
 
-def origin(a, r, theta, lam, p_theta, sign):
-    """The unit vector toward the point of the sky, and p_r. The photon has E = 1, phi = 0 and p_r of the given sign."""
+class Captured(Exception):
+    """An initially inward path reaches the horizon before a radial turn."""
+
+
+def sky_coordinates(a, r, theta, lam, p_theta, sign):
+    """Return mu, unwrapped azimuth, radial momentum and elapsed Mino time."""
+    equatorial_camera = theta == pi / 2
     a, r, theta, lam, p_theta = (arb(x) for x in (a, r, theta, lam, p_theta))
-    s, mu, u0 = theta.sin(), theta.cos(), 1 / r
+    s, mu = (arb(1), arb(0)) if equatorial_camera else (theta.sin(), theta.cos())
+    u0 = 1 / r
     k = p_theta ** 2 + (a * s - lam / s) ** 2
-    q = k - (lam - a) ** 2
+    q = p_theta ** 2 + mu ** 2 * ((lam / s) ** 2 - a ** 2)
 
     # The time to the sky and how far the hole's rotation turns the photon in it
-    c2, c3, c4 = 2 * a * (a - lam) - k, 2 * k, a ** 2 * ((a - lam) ** 2 - k)
+    c2, c3, c4 = 2 * a * (a - lam) - k, 2 * k, -a ** 2 * q
     drag = lambda u: a * u * (2 - a * lam * u) / (1 - 2 * u + a ** 2 * u ** 2)
     p_r = sign * (1 + u0 ** 2 * (c2 + u0 * (c3 + u0 * c4))).sqrt() / (1 - 2 * u0 + a ** 2 * u0 ** 2)
     if sign < 0:                                                    # it came straight from the sky
@@ -58,7 +64,11 @@ def origin(a, r, theta, lam, p_theta, sign):
         turn = integral(lambda u, an: drag(u) * rate(u, an), 0, u0)
     else:                                                           # it first went in, as far as u = top
         roots = acb_poly([1, 0, c2, c3, c4]).roots(tol=arb(2) ** -140)
-        top = min((z.real for z in roots if z.imag.contains(0) and z.real > u0), key=lambda x: float(x.mid()))
+        horizon = 1 / (1 + (1 - a ** 2).sqrt())
+        turns = [z.real for z in roots if z.imag.contains(0) and u0 < z.real < horizon]
+        if not turns:
+            raise Captured
+        top = min(turns, key=lambda x: float(x.mid()))
         h2 = c3 + top * c4                                          # the quartic is (top - u) h(u), and u = top - x^2
         h1 = c2 + top * h2                                          # takes the square root out of the integral
         rate = lambda u, an: 2 * (-(top * h1 + u * (h1 + u * (h2 + u * c4)))).rsqrt(analytic=an)
@@ -66,14 +76,19 @@ def origin(a, r, theta, lam, p_theta, sign):
         time = sum(integral(lambda x, an: rate(top - x * x, an), 0, x1) for x1 in ends)
         turn = sum(integral(lambda x, an: drag(top - x * x) * rate(top - x * x, an), 0, x1) for x1 in ends)
 
+    if mu == 0 and p_theta == 0:
+        return mu, -turn - lam * time, p_r, time
     b = a ** 2 - lam ** 2 - q
     root = (b ** 2 + 4 * a ** 2 * q).sqrt()
     if q > 0:                                                       # it swings through the equator: mu = sqrt(x) sin(chi)
         kappa = ((root - b) / 2).sqrt()
         x = q / kappa ** 2
         m, n, scale = -(a / kappa) ** 2 * x, x, lam / kappa
-        chi = (mu / x.sqrt()).asin()
-        chi = chi if p_theta > 0 else arb.pi() - chi
+        if p_theta == 0:
+            chi = arb.pi() / 2 if mu > 0 else -arb.pi() / 2
+        else:
+            chi = (mu / x.sqrt()).asin()
+            chi = chi if p_theta > 0 else arb.pi() - chi
         height = lambda chi: x.sqrt() * chi.sin()
     else:                                                           # it stays on one side: mu^2 = x - y sin(chi)^2
         x = (b + root) / (2 * a ** 2)
@@ -85,7 +100,12 @@ def origin(a, r, theta, lam, p_theta, sign):
     end = amplitude(kappa * time + acb.elliptic_f(acb(chi), acb(m)).real, m)
     around = lambda chi: acb.elliptic_pi_inc(acb(n), acb(chi), acb(m)).real
     phi = -turn - scale * (around(end) - around(chi))
-    z = height(end)
+    return height(end), phi, p_r, time
+
+
+def origin(a, r, theta, lam, p_theta, sign):
+    """Unit vector toward the sky and signed p_r, with E = 1 and phi = 0 at the camera."""
+    z, phi, p_r, _time = sky_coordinates(a, r, theta, lam, p_theta, sign)
     rho = (1 - z ** 2).sqrt()
     return (rho * phi.cos(), rho * phi.sin(), z), p_r
 

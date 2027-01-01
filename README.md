@@ -1,8 +1,8 @@
 # NullPath
 
-NullPath uses CUDA C++17 to trace light around rotating (Kerr) and nonrotating (Schwarzschild) black holes on NVIDIA GPUs. Render a thin accretion disk, watch a star form an Einstein ring or measure how far light bends.
+NullPath is a CUDA C++17 port of [GeoKerr’s method](#geokerr-and-grtrans) for tracing photons around spinning black holes. Compute trajectories on an NVIDIA GPU, render a thin accretion disk or measure gravitational bending. The solver, renderer and tests run without GeoKerr or a Fortran compiler.
 
-[Quickstart](#quickstart) · [Colab](#run-on-colab) · [Camera and disk](#camera-and-disk) · [Video](#frame-sequences) · [Tests](#test-the-physics) · [Solvers](#explore-the-solvers)
+[Quickstart](#quickstart) · [Photon trajectories](#trace-a-photon) · [Colab](#run-on-colab) · [Camera and disk](#camera-and-disk) · [Video](#frame-sequences) · [Tests](#test-the-physics) · [Solvers](#explore-the-solvers)
 
 ![A bright crescent on the left and a thin arc of light around a black hole, seen just above the disk](docs/kerr-disk.png)
 
@@ -40,6 +40,21 @@ ffmpeg -i render.ppm -frames:v 1 -update 1 disk.png
 The preview shows a smaller copy of this image. The quickstart uses four samples per pixel and the default observer. See [how the observer changes the view](#choose-the-observer).
 
 </details>
+
+## Trace a photon
+
+Build the [CUDA trajectory solver](geokerr_port/README.md) from the repository root. Set `SM=80` for an A100 or `SM=89` for an L4.
+
+```sh
+make SM=80 trajectories
+echo "0.01 0.1 -0.8 0.5 2 36 1 1 return" | ./bin/trajectories
+echo "0.01 0 -0.8 0.5 2 36 1 1 1" | ./bin/trajectories --latitude
+echo "0.01 0.1 -0.8 0.5 2 36 90 10 3" | ./bin/trajectories --affine
+```
+
+The first example follows one photon from 100 M to 10 M **after** its closest approach. Change `return` to `direct` for its first visit to 10 M. The second finds its first equatorial crossing at about 6.90 M. The third samples the same trajectory at affine parameters 90, 100 and 110.
+
+These commands use inverse radius in units of M and μ = cos θ. The renderer takes camera distances in Schwarzschild radii and angles in degrees. The [input and output guide](geokerr_port/README.md#input-and-output) explains the constants, signs, turn counts and orbit codes.
 
 ## Run on Colab
 
@@ -114,17 +129,19 @@ When `--frames` exceeds its default of one, `--outpat` replaces `--out`. The def
 
 ## Test the physics
 
-Set `SM` for your GPU. The example targets an A100. The first command runs on the CPU after compilation with `nvcc`. The second needs a GPU and Python 3.
+Set `SM` for your GPU. The example targets an A100. The first command runs on the CPU after compilation with `nvcc`. The others use the GPU. The last one also needs Python 3.
 
 ```sh
 make SM=80 run-derivs run-capture run-sky run-geokerr
+make SM=80 run-trajectories
 make SM=80 quick-test run-exact run-picture run-cli
 ```
 
 | Target | What it checks |
 | --- | --- |
 | `run-derivs`, `run-capture`, `run-sky` | Metric derivatives, horizon areas, photon capture near the shadow and sky directions against independent calculations. |
-| `run-geokerr` | Capture and sky direction against stored answers from the original Fortran GeoKerr. Expect 384 rays, 96 captures and `0 wrong`. The test needs no Fortran compiler. |
+| `run-geokerr` | Compare the renderer with [384 independent calculations](geokerr_port/validation/test_data/make_geodesic_inputs.py) using FLINT. Expect 96 captures and `0 wrong`. |
+| `run-trajectories` | Check CUDA elliptic integrals, all eight radial cases, both visits to a radius, latitude crossings, affine samples and sky coordinates. |
 | `quick-test`, `run-exact` | Schwarzschild radii, capture, deflection, weak bending and [first arrivals](#measure-first-arrivals). Set `BH_NUM_RAYS` to change the sample count for `quick-test`. |
 | `run-picture` | Rendered pixels, including [18 cases near the shadow and disk edges](tools/make_kerr_pixels.py). The test runs with double and single precision for captured rays and again with CUDA fast math. |
 | `run-cli` | Arguments, frame names, partial tiles, sample counts and diagnostics. It rebuilds the renderer with CUDA fast math. |
@@ -143,17 +160,17 @@ The picture tests use the supplied colors. To regenerate them, install `python-f
 
 ## Explore the solvers
 
+The **[CUDA trajectory solver](geokerr_port/cuda/nullpath.h)** returns Mino time, latitude, unwrapped azimuth, coordinate time, affine distance and turn counts. The [accuracy study](geokerr_port/validation/README.md#independent-accuracy-study) compares 56 rays with independent solutions of Hamilton’s equations at fixed radius and at fixed affine time.
+
 The **[Kerr renderer](render.cu)** uses the [Kerr equations](include/bh_kerr.h) even at zero spin. The [architecture guide](docs/ARCHITECTURE.md#integrator-design) explains how it finds the closest approach, disk crossings and sky direction.
 
 The **[Schwarzschild demo](schwarzschild_blackhole.cu)** counts how many of 100,000 rays escape. Run `make SM=80 app` on an A100, then `./bin/nullpath`. Set `BH_B_MIN_RS` and `BH_B_MAX_RS` to choose a range of impact parameters in Rs.
 
 The photon sphere lies at 3 M. The impact parameter `b = L/E` has a critical value of 3√3 M. For escaping rays the solver stores the swept angle Δφ and the bend Δφ − π separately. This preserves small bends even when Δφ rounds to π.
 
-The **[experimental GeoKerr port](geokerr_port/README.md)** runs independently of the renderer. Its [accuracy study](geokerr_port/validation/README.md#independent-accuracy-study) checks CUDA and the original Fortran against numerical solutions of Hamilton's equations for 56 rays. The [A100 results](geokerr_port/validation/README.md#a100-results) distinguish comparisons at fixed affine time from those at fixed radius.
-
 ## Measure first arrivals
 
-Which ray from a point on the **past horizon** arrives first in a given direction at infinity? This is the stationary experiment in [Vacuum gravitational collapse VI, section 18.9](https://github.com/openai/math/blob/main/preprints/Vacuum-gravitational-collapse-VI-Black-hole-formation-and-the-concealment-of-vacuum-singularities-December-30-2026/paper.pdf). The renderer still treats the future event horizon as a boundary. These queries run on the CPU after compilation. The tests also exercise the equations on CUDA.
+Which ray from a point on the **past horizon** arrives first in a given direction at infinity? OpenAI describes this stationary experiment in [section 18.9 of *Vacuum gravitational collapse VI* (2026)][collapse-vi]. The renderer still treats the future event horizon as a boundary. These queries run on the CPU after compilation. The tests also exercise the equations on CUDA.
 
 ```sh
 make SM=80 app
@@ -166,8 +183,61 @@ make SM=80 app
 
 ## References
 
-If you use the original GeoKerr routines, cite [Dexter and Agol (2009)](https://arxiv.org/abs/0903.0620).
+### GeoKerr and grtrans
 
-- **Photon paths.** Gralla and Lupsasca describe [null geodesics in Kerr spacetime](https://arxiv.org/abs/1910.12881) and [gravitational lensing](https://arxiv.org/abs/1910.12873). Teo studies [spherical orbits](https://arxiv.org/abs/2007.04022).
-- **Black hole shadows.** Perlick and Tsupko review [how to calculate the shadow](https://arxiv.org/abs/2105.07101). Takahashi examines [how spin affects its shape and position](https://arxiv.org/abs/astro-ph/0405099).
-- **Disk light.** Lindquist describes [relativistic radiative transfer](https://www.sciencedirect.com/science/article/pii/0003491666902077). The [architecture guide](docs/ARCHITECTURE.md#references) lists further reading on disk images, circular orbits and observer frames.
+NullPath implements the method of Dexter and Agol (2009) in CUDA. Earlier comparisons used [Jason Dexter’s GeoKerr wrapper in grtrans](https://github.com/jadexter/grtrans/blob/master/geokerr_wrapper.f). The current tests use independent calculations with FLINT and Hamilton’s equations. The renderer uses a separate solver for camera rays.
+
+For [GeoKerr](https://faculty.washington.edu/agol/geokerr/index.html), cite Dexter and Agol (2009). For [grtrans](https://github.com/jadexter/grtrans), [Dexter asks that you cite both papers](https://github.com/jadexter/grtrans/blob/master/README).
+
+- **GeoKerr.** J. Dexter and E. Agol (2009). [A Fast New Public Code for Computing Photon Orbits in a Kerr Spacetime](https://doi.org/10.1088/0004-637X/696/2/1616). *The Astrophysical Journal* **696**, 1616–1629. [arXiv:0903.0620](https://arxiv.org/abs/0903.0620).
+- **grtrans.** J. Dexter (2016). [A public code for general relativistic, polarised radiative transfer around spinning black holes](https://doi.org/10.1093/mnras/stw1526). *Monthly Notices of the Royal Astronomical Society* **462**, 115–136. [arXiv:1602.03184](https://arxiv.org/abs/1602.03184).
+
+The original Fortran source credits several routines, including `ZROOTS` and `RF`, to W. H. Press, S. A. Teukolsky, W. T. Vetterling and B. P. Flannery (1992), [*Numerical Recipes in FORTRAN: The Art of Scientific Computing*](https://assets.cambridge.org/97805214/30647/frontmatter/9780521430647_frontmatter.pdf), 2nd ed., Cambridge University Press.
+
+<details>
+<summary>MIT license notice from the grtrans repository</summary>
+
+[Original notice in grtrans](https://github.com/jadexter/grtrans/blob/master/LICENSE)
+
+```text
+MIT License
+
+Copyright (c) 2016 jadexter
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+</details>
+
+### Black hole physics and numerical methods
+
+| Topic | Reference |
+| --- | --- |
+| Elliptic integrals | B. C. Carlson (1995). [Numerical computation of real or complex elliptic integrals](https://doi.org/10.1007/BF02198293). *Numerical Algorithms* **10**, 13–26. [arXiv:math/9409227](https://arxiv.org/abs/math/9409227). |
+| Photon paths | S. E. Gralla and A. Lupsasca (2020). [Null geodesics of the Kerr exterior](https://doi.org/10.1103/PhysRevD.101.044032). *Physical Review D* **101**, 044032. [arXiv:1910.12881](https://arxiv.org/abs/1910.12881). |
+| Gravitational lensing | S. E. Gralla and A. Lupsasca (2020). [Lensing by Kerr black holes](https://doi.org/10.1103/PhysRevD.101.044031). *Physical Review D* **101**, 044031. [arXiv:1910.12873](https://arxiv.org/abs/1910.12873). |
+| Spherical photon orbits | E. Teo (2021). [Spherical orbits around a Kerr black hole](https://doi.org/10.1007/s10714-020-02782-z). *General Relativity and Gravitation* **53**, 10, Appendix B. [arXiv:2007.04022](https://arxiv.org/abs/2007.04022). |
+| Black hole shadows | V. Perlick and O. Yu. Tsupko (2022). [Calculating black hole shadows: Review of analytical studies](https://doi.org/10.1016/j.physrep.2021.10.004). *Physics Reports* **947**, 1–39. [arXiv:2105.07101](https://arxiv.org/abs/2105.07101). |
+| Spin and shadow shape | R. Takahashi (2004). [Shapes and Positions of Black Hole Shadows in Accretion Disks and Spin Parameters of Black Holes](https://doi.org/10.1086/422403). *The Astrophysical Journal* **611**, 996–1004. [arXiv:astro-ph/0405099](https://arxiv.org/abs/astro-ph/0405099). |
+| Radiative transfer | R. W. Lindquist (1966). [Relativistic transport theory](https://doi.org/10.1016/0003-4916(66)90207-7). *Annals of Physics* **37**, 487–518. |
+| First arrivals | OpenAI (2026). [Vacuum gravitational collapse VI: Black hole formation and the concealment of vacuum singularities][collapse-vi]. OpenAI Math Release preprint, section 18.9. |
+
+The [architecture guide](docs/ARCHITECTURE.md#references) lists further reading on disk images, circular orbits and observer frames.
+
+[collapse-vi]: https://github.com/openai/math/blob/main/preprints/Vacuum-gravitational-collapse-VI-Black-hole-formation-and-the-concealment-of-vacuum-singularities-December-30-2026/paper.pdf

@@ -5,7 +5,7 @@
 
 # Compiler settings
 CC = gcc
-CFLAGS = -std=c99 -O3 -Wall -Wextra -fPIC
+CFLAGS = -std=c99 -ffp-contract=off -O3 -Wall -Wextra -fPIC
 LDFLAGS = -lm
 
 # For CUDA integration (optional)
@@ -18,11 +18,11 @@ NVFLAGS = -O3 -arch=sm_$(SM) -std=c++17 --fmad=false --prec-div=true --prec-sqrt
 BUILD_DIR = build
 SRC_DIR = .
 INCLUDE_DIR = .
-REFLIB_DIR = ../reference/build
+
 
 # Source files
 CORE_SRCS = gkval_core.c gkval_io.c
-VALIDATOR_SRCS = gkval_validator.c gkval_adapters.c
+VALIDATOR_SRCS = gkval_validator.c gkval_adapters.c hamiltonian.c
 CLI_SRCS = gkval_cli.c
 ALL_SRCS = $(CORE_SRCS) $(VALIDATOR_SRCS) $(CLI_SRCS)
 TEST_SRCS = gkval_fail_window_test.c
@@ -57,23 +57,15 @@ $(LIBGKVAL_CORE): $(CORE_OBJS)
 $(LIBGKVAL_VALIDATOR): $(VALIDATOR_OBJS) $(LIBGKVAL_CORE)
 	ar rcs $@ $(VALIDATOR_OBJS)
 
-# Main CLI tool (with CUDA linking and rpath to reference lib)
-$(REFLIB_DIR)/libgeokerr_ref.so: ../reference/geokerr_eval_lambda.f90 ../reference/geokerr_original.f ../Makefile
-	$(MAKE) -C .. ref-lib
+# Standalone CPU check, with no CUDA library or compiler.
+native: $(REFERENCE_TEST)
+	./$(REFERENCE_TEST)
 
-$(REFLIB_DIR)/libgeokerr_native.so: ../reference/geokerr_eval_lambda.f90 ../reference/geokerr_original.f ../Makefile
-	$(MAKE) -C .. ref-lib-native
-
-native: $(BUILD_DIR)/gkval-native
-
-$(GKVAL_CLI): $(REFLIB_DIR)/libgeokerr_ref.so
-$(BUILD_DIR)/gkval-native: $(REFLIB_DIR)/libgeokerr_native.so
-$(GKVAL_CLI) $(BUILD_DIR)/gkval-native: $(CLI_OBJS) $(LIBGKVAL_VALIDATOR) $(LIBGKVAL_CORE) $(BUILD_DIR)/geokerr_complete.o $(BUILD_DIR)/carlson_elliptic.o
-	$(NVCC) $(NVFLAGS) -o $@ $(filter %.o,$^) $(filter %.a,$^) $(LDFLAGS) -L$(REFLIB_DIR) \
-	    -l:$(notdir $(filter %.so,$^)) -Xlinker -rpath -Xlinker $(abspath $(REFLIB_DIR))
+$(GKVAL_CLI): $(CLI_OBJS) $(LIBGKVAL_VALIDATOR) $(LIBGKVAL_CORE) $(BUILD_DIR)/geokerr_complete.o $(BUILD_DIR)/carlson_elliptic.o
+	$(NVCC) $(NVFLAGS) -o $@ $(filter %.o,$^) $(filter %.a,$^) $(LDFLAGS)
 
 # CUDA object compilation
-$(BUILD_DIR)/geokerr_complete.o: ../cuda/geokerr_complete.cu ../cuda/geokerr_motion.cuh ../cuda/geokerr_affine.cuh | $(BUILD_DIR)
+$(BUILD_DIR)/geokerr_complete.o: ../cuda/geokerr_complete.cu ../cuda/nullpath.h ../cuda/geokerr_motion.cuh ../cuda/geokerr_affine.cuh | $(BUILD_DIR)
 	$(NVCC) $(NVFLAGS) -dc $< -o $@
 
 $(BUILD_DIR)/carlson_elliptic.o: ../cuda/carlson_elliptic.cu | $(BUILD_DIR)
@@ -97,11 +89,10 @@ test-validator: $(FAILWIN_TEST) $(GRID_TEST)
 	./$(FAILWIN_TEST)
 	./$(GRID_TEST)
 
-$(REFERENCE_TEST): $(BUILD_DIR)/gkval_reference_test.o $(REFLIB_DIR)/libgeokerr_ref.so
-	$(CC) $(CFLAGS) -o $@ $< -L$(REFLIB_DIR) -lgeokerr_ref -Wl,-rpath,$(abspath $(REFLIB_DIR)) $(LDFLAGS)
+$(REFERENCE_TEST): $(BUILD_DIR)/gkval_reference_test.o $(BUILD_DIR)/hamiltonian.o
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
-test: all test-validator $(REFERENCE_TEST)
-	./$(REFERENCE_TEST)
+test: all test-validator native
 	@set -e; work=$$(mktemp -d "$(BUILD_DIR)/comparison-XXXXXX"); cd "$$work"; \
 	    for arg in '--size -2' '--size 3foo' '--delta NaN' '--grid unknown' '--profile bogus' \
 	            '--quant-lsb 256' '--rtol -1' '--max-ulps -1' '--size 0' '--grid uniform_affine --delta 0'; do \
@@ -189,8 +180,10 @@ $(BUILD_DIR)/gkval_adapters.o: gkval_adapters.c gkval_adapters.h gkval_validator
 $(BUILD_DIR)/gkval_cli.o: gkval_cli.c gkval_core.h gkval_validator.h gkval_adapters.h gkval_options.h
 $(BUILD_DIR)/gkval_grid_test.o: gkval_grid_test.c gkval_adapters.h gkval_validator.h gkval_core.h
 $(BUILD_DIR)/gkval_fail_window_test.o: gkval_core.h gkval_validator.h gkval_adapters.h
-$(GRID_TEST): $(BUILD_DIR)/gkval_grid_test.o $(BUILD_DIR)/gkval_adapters.o
+$(GRID_TEST): $(BUILD_DIR)/gkval_grid_test.o $(BUILD_DIR)/gkval_adapters.o $(BUILD_DIR)/hamiltonian.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
 $(FAILWIN_TEST): $(TEST_OBJS) $(CORE_OBJS) $(BUILD_DIR)/gkval_validator.o
 	$(CC) $(CFLAGS) -o $@ $(TEST_OBJS) $(CORE_OBJS) $(BUILD_DIR)/gkval_validator.o $(LDFLAGS)
+
+$(BUILD_DIR)/hamiltonian.o $(BUILD_DIR)/gkval_reference_test.o $(BUILD_DIR)/gkval_adapters.o: hamiltonian.h

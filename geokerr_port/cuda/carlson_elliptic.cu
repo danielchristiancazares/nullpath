@@ -373,20 +373,6 @@ __global__ void elliptic_batch_kernel(
     }
 }
 
-/**
- * Host function to validate CUDA implementation against FORTRAN reference
- */
-extern "C" void validate_carlson_cuda() {
-    std::cout << "CUDA Carlson Elliptic Integral Validation" << std::endl;
-    std::cout << "==========================================" << std::endl;
-    
-    // This would load test cases and reference data, run CUDA kernels,
-    // and compare results. Implementation depends on data loading utilities.
-    
-    std::cout << "Validation stub - implement data loading and comparison" << std::endl;
-}
-
-// Simple test function for development
 extern "C" void test_carlson_cuda() {
     // Test RF(1,2,0) = 1.3110287771461 (approximate)
     double x = 1.0, y = 2.0, z = 0.0;

@@ -49,3 +49,9 @@ venv/
 
 # Internal (do not publish)
 AGENTS.md
+
+# Local archive of the former Fortran comparison and its generated output
+/geokerr_port/reference/
+/geokerr_port/geokerr_ref_api.mod
+/geokerr_port/validation/cache/
+/geokerr_port/validation/test_data/complete_geokerr_results.dat

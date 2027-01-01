@@ -1,11 +1,10 @@
-"""Measure errors in two Kerr solvers independently of GeoKerr interpolation."""
+"""Compare both CUDA parameterizations with canonical Hamiltonian integration."""
 
 import csv
 import ctypes as ct
 import math
 import os
 import struct
-import subprocess
 from concurrent.futures import ProcessPoolExecutor
 from multiprocessing import get_context
 from pathlib import Path
@@ -55,41 +54,35 @@ def rays():
     yield "critical return", Ray(0.035, 0.06, 0.25, 0.9, -1.8, 27.0 + 1e-11)
 
 
-class Knot(NamedTuple):
-    index: int
-    orbit: int
-    turns: int
-    polar: int
-    affine: float
-    u: float
-    mu: float
-    t: float
-    phi: float
+class Request(ct.Structure):
+    _fields_ = [(name, ct.c_double) for name in Ray._fields] + [
+        (name, ct.c_int) for name in ("su", "sm", "branch")
+    ]
 
 
-def native_knots(ray):
-    run = subprocess.run(
-        [BUILD / "geokerr_knots"],
-        input=" ".join(map(str, ray)) + "\n",
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=True,
-    )
-    samples = []
-    for line in run.stdout.splitlines():
-        fields = line.split()
-        samples.append(Knot(*map(int, fields[:4]), *map(float, fields[4:])))
-    if len(samples) < 9 or samples[-1].index != 4096:
-        raise ValueError(f"GeoKerr returned an incomplete grid. {run.stderr[:120]}")
-    return samples
+class Endpoint(ct.Structure):
+    _fields_ = [(name, ct.c_int) for name in ("orbit", "radial", "polar")] + [
+        (name, ct.c_double) for name in ("mino", "mu", "phi", "t", "affine")
+    ]
 
 
 def cuda_solver():
+    lib = ct.CDLL(str(BUILD / "libgeokerr_cuda.so"))
+    trace = lib.nullpath_trace
+    trace.argtypes = [ct.POINTER(Request), ct.POINTER(Endpoint), ct.c_int]
+    trace.restype = ct.c_int
     real = ct.c_double
-    stream = ct.CDLL(str(BUILD / "libgeokerr_cuda.so")).geokerr_complete_stream_cuda
+    stream = lib.geokerr_complete_stream_cuda
     stream.argtypes = [real] * 8 + [ct.c_int] + [ct.POINTER(real)] * 5
     stream.restype = ct.c_int
+
+    def endpoint(ray, turns):
+        request = Request(*ray, 1 if ray.uf >= ray.u0 else -1, 1 if ray.mu0 <= 0 else -1, 1 + turns)
+        result = Endpoint()
+        code = trace(ct.byref(request), ct.byref(result), 1)
+        if code or result.orbit <= 0 or result.radial != turns:
+            raise ArithmeticError(f"CUDA status {code}, orbit {result.orbit}, turns {result.radial} for {ray}")
+        return result
 
     def sample(ray, affine):
         values = [real() for _ in range(5)]
@@ -100,7 +93,7 @@ def cuda_solver():
             raise ArithmeticError("CUDA returned a different affine time")
         return tuple(x.value for x in values[:4])
 
-    return sample
+    return sample, endpoint
 
 
 def hamiltonian(ray, digits):
@@ -140,63 +133,68 @@ def hamiltonian(ray, digits):
     )
 
 
-def at_radius(reference, ray, knot, digits):
-    # GeoKerr specifies u and computes lambda. Invert r(lambda) near
-    # the returned point so that we can also score its native problem.
-    lam, target, a = mp.mpf(knot.affine), 1 / mp.mpf(knot.u), mp.mpf(ray.spin)
-    for _ in range(10):
+def radial_turns(name, ray):
+    if name.startswith("critical"):
+        return int(ray.carter > (23 if ray.spin == 0 else 27))
+    return int(name.startswith(("original", "scatter", "polar", "equatorial", "near equator",
+                                "inner", "nearly axial")))
+
+
+def at_radius(reference, ray, turns, digits):
+    """Bracket the desired crossing in forward affine time, then solve for it."""
+    target, a = 1 / mp.mpf(ray.uf), mp.mpf(ray.spin)
+    horizon = 1 + mp.sqrt(1 - a*a)
+    outward = (ray.uf < ray.u0) != (turns == 1)
+    direction = 1 if outward else -1
+    lam = mp.mpf(0)
+    # Bound |dr/dlambda| by |r^2+a(a-L)|/r^2 outside the horizon.
+    for _ in range(2000):
+        r, _m, pr, *_ = reference(lam)
+        if direction*pr > 0 and direction*(r-target) >= 0:
+            break
+        lo = lam
+        lam += (r-horizon) / (3*(1 + abs(a*(a-ray.angular))/max(horizon, r/2)**2))
+    else:
+        raise ArithmeticError(f"No crossing at {target} on {ray}")
+    hi = lam
+    for _ in range(30):
         r, m, pr, _pm, t, phi = reference(lam)
-        rate = (r * r - 2 * r + a * a) * pr / (r * r + a * a * m * m)
-        correction = (r - target) / rate
-        if abs(correction) < mp.mpf(10) ** (-digits):
-            inward = (ray.uf >= ray.u0) != (knot.turns == 1)
-            if (pr < 0) != inward:
-                raise ArithmeticError(f"Wrong branch at knot {knot.index} on {ray}")
+        rate = (r*r - 2*r + a*a)*pr / (r*r + a*a*m*m)
+        correction = (r-target)/rate
+        if abs(correction) < mp.mpf(10)**(-digits) and direction*pr > 0:
             return lam, m, t, phi
-        lam -= correction
-    raise ArithmeticError(f"Cannot locate knot {knot.index} on {ray}")
+        if direction*pr > 0 and direction*(r-target) > 0:
+            hi = lam
+        else:
+            lo = lam
+        candidate = lam - correction
+        lam = candidate if lo < candidate < hi else (lo+hi)/2
+    raise ArithmeticError(f"Cannot refine the crossing on {ray}")
 
 
-def integrate(ray, grid, knots, digits):
+def integrate(ray, turns, digits):
     with mp.workdps(digits + 18):
         solution = hamiltonian(ray, digits)
-        affine_points = []
-        for value in grid:
+        radial = tuple(map(float, at_radius(solution, ray, turns, digits)))
+        duration = radial[0]
+        times = {duration * (i/12) for i in range(1, 13)}
+        times.update(t for t in (0.01, 0.1, 1.0, 6.0) if t < duration)
+        grid = []
+        for value in sorted(times):
             r, m, _pr, _pm, t, phi = solution(mp.mpf(value))
-            affine_points.append(tuple(map(float, (1 / r, m, t, phi))))
-        radial_points = [
-            tuple(map(float, at_radius(solution, ray, point, digits)))
-            for point in knots
-        ]
-        return affine_points, radial_points
+            grid.append((value, float(1/r), float(m), float(t), float(phi)))
+        return radial, grid
 
 
 def solve(item):
     name, ray = item
-    raw = native_knots(ray)
-    if any(not all(map(math.isfinite, k)) for k in raw):
-        raise ArithmeticError(f"Nonfinite GeoKerr output on {name}")
-    times = [k.affine for k in raw]
-    if all(x < y for x, y in zip([0.0] + times, times)):
-        knots = raw
-        grid = times
-    else:
-        # A backward native grid cannot test a forward trajectory.
-        # Preserve the rejected points in the report. Check CUDA against
-        # the Hamiltonian at independent forward times on those rays.
-        knots = []
-        grid = [1.0, 4.0, 8.0, 12.0, 16.0, 20.0, 24.0, 28.0, 32.0]
-    grid = sorted(set(grid + [t for t in (0.01, 0.1, 1.0, 6.0) if t < grid[-1]]))
-    first = integrate(ray, grid, knots, 30)
-    refined = integrate(ray, grid, knots, 38)
-    if first != refined:
-        print(f"Checking {name} again at 64 decimal digits", flush=True)
-        if integrate(ray, grid, knots, 46) != refined:
-            raise ArithmeticError(
-                f"The independent integrations disagree after rounding on {name}"
-            )
+    turns = radial_turns(name, ray)
+    first = integrate(ray, turns, 30)
+    refined = integrate(ray, turns, 38)
+    if first != refined and integrate(ray, turns, 46) != refined:
+        raise ArithmeticError(f"Hamiltonian integrations disagree after rounding on {name}")
     print(f"Hamiltonian agreed after rounding for {name}", flush=True)
-    return name, ray, raw, grid, *refined
+    return name, ray, turns, *refined
 
 
 def ordered(value):
@@ -212,134 +210,38 @@ def distances(values, expected):
     return [abs(ordered(a) - ordered(b)) for a, b in zip(values, expected, strict=True)]
 
 
-def measure(solutions, cuda):
-    for name, ray, raw, grid, fixed, radial in solutions:
-        knots = (
-            {k.affine: (k, ref) for k, ref in zip(raw, radial, strict=True)}
-            if radial
-            else {}
-        )
-        if not knots:
-            print(
-                f"{name} has no forward GeoKerr grid. First affine time {raw[0].affine:.9g}"
-            )
-            for k in raw:
-                yield [
-                    name,
-                    *ray,
-                    "backward",
-                    k.index,
-                    k.orbit,
-                    k.turns,
-                    k.polar,
-                    k.affine,
-                    *k[5:],
-                    *([""] * 24),
-                ]
-        for lam, ref in zip(grid, fixed, strict=True):
-            observed = cuda(ray, lam)
-            errors = distances(observed, ref)
-            if lam in knots:
-                point, at_u = knots[lam]
-                yield [
-                    name,
-                    *ray,
-                    "both",
-                    point.index,
-                    point.orbit,
-                    point.turns,
-                    point.polar,
-                    lam,
-                    *point[5:],
-                    *observed,
-                    *ref,
-                    *at_u,
-                    *errors,
-                    *distances(point[5:], ref),
-                    *distances((lam, *point[6:]), at_u),
-                ]
-            else:
-                yield [
-                    name,
-                    *ray,
-                    "cuda",
-                    "",
-                    raw[0].orbit,
-                    "",
-                    "",
-                    lam,
-                    *([""] * 4),
-                    *observed,
-                    *ref,
-                    *([""] * 4),
-                    *errors,
-                    *([""] * 8),
-                ]
-
-
-def columns():
-    yield from (
-        "case",
-        *Ray._fields,
-        "comparison",
-        "knot",
-        "orbit",
-        "turns",
-        "polar",
-        "affine",
-    )
-    for prefix in (
-        "geokerr",
-        "cuda",
-        "reference",
-        "reference_at_u",
-        "cuda_ulps",
-        "geokerr_ulps",
-        "geokerr_at_u_ulps",
-    ):
-        first = "affine" if "at_u" in prefix else "u"
-        for coordinate in (first, "mu", "t", "phi"):
-            yield f"{prefix}_{coordinate}"
-
-
-def summarize(rows):
-    print("Comparison                      Values  Exact   <=2 ULP    Worst ULP")
-    for title, method, subset in [
-        ("CUDA at all times", "cuda_ulps", ("cuda", "both")),
-        ("CUDA at GeoKerr times", "cuda_ulps", ("both",)),
-        ("GeoKerr at returned times", "geokerr_ulps", ("both",)),
-        ("GeoKerr at fixed u", "geokerr_at_u_ulps", ("both",)),
-    ]:
-        errors = [
-            value
-            for row in rows
-            if row["comparison"] in subset
-            for field, value in row.items()
-            if field.startswith(method + "_")
-        ]
-        print(
-            f"{title:30} {len(errors):6} {errors.count(0):6} {sum(e <= 2 for e in errors):9} {max(errors):12}"
-        )
+def measure(solutions, sample, endpoint):
+    for name, ray, turns, radial, grid in solutions:
+        result = endpoint(ray, turns)
+        at_radius = (result.affine, result.mu, result.t, result.phi)
+        errors = [abs(a-b)/max(1, abs(b)) for a, b in zip(at_radius, radial, strict=True)]
+        yield [name, *ray, result.orbit, "radius", ray.uf, *at_radius, *radial, *errors]
+        for lam, *expected in grid:
+            observed = sample(ray, lam)
+            yield [name, *ray, result.orbit, "affine", lam, *observed, *expected, *distances(observed, expected)]
 
 
 def main():
-    # Only the parent uses CUDA. Spawn fresh interpreters for mpmath.
     output = BUILD / "accuracy.csv"
     cases = sorted(rays(), key=lambda pair: not pair[0].startswith("critical"))
     workers = min(len(cases), len(os.sched_getaffinity(0)))
     with ProcessPoolExecutor(workers, mp_context=get_context("spawn")) as pool:
-        solutions = pool.map(solve, cases)
-        header = list(columns())
-        rows = [
-            dict(zip(header, row, strict=True))
-            for row in measure(solutions, cuda_solver())
-        ]
+        rows = list(measure(pool.map(solve, cases), *cuda_solver()))
     with output.open("w", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=header)
-        writer.writeheader()
+        writer = csv.writer(stream)
+        fields = [f"{source}_{field}" for source in ("cuda", "reference", "error")
+                  for field in ("u_or_affine", "mu", "t", "phi")]
+        writer.writerow(["case", *Ray._fields, "orbit", "fixed", "target", *fields])
         writer.writerows(rows)
-    summarize(rows)
-    print(f"Results for {len(cases)} rays in {output}")
+    if {row[7] for row in rows} != set(range(1, 9)):
+        raise ArithmeticError("The study did not cover all eight radial classes")
+    fixed = [e for row in rows if row[8] == "affine" for e in row[-4:]]
+    radial = [e for row in rows if row[8] == "radius" for e in row[-4:]]
+    print(f"{len(cases)} rays. See {output}")
+    print(f"Fixed affine time: {len(fixed)} values, {fixed.count(0)} exact, worst {max(fixed)} ULP")
+    print(f"Fixed radius: {len(radial)} values, worst scaled absolute error {max(radial):.3g}")
+    if max(fixed) > 2 or not all(e < 1e-10 for e in radial):
+        raise ArithmeticError("CUDA coordinates outside tolerance")
 
 
 if __name__ == "__main__":

@@ -3,8 +3,8 @@
     pip install python-flint
     python make_elliptic_reference.py
 
-python-flint evaluates the integrals in ball arithmetic, with code that has nothing in common with Carlson's duplication
-algorithm as printed in Numerical Recipes, which GeoKerr, geokerr_batch.f and the CUDA port all use.
+FLINT evaluates the symmetric integrals in ball arithmetic. Each value
+is rounded to binary64 only after the enclosure has at least 80 accurate bits.
 """
 from pathlib import Path
 

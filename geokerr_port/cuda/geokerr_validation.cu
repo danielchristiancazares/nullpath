@@ -1,14 +1,5 @@
-/**
- * Compares a CUDA geodesic solver with the original GeoKerr.
- *
- * geodesic_reference.dat holds photons and GeoKerr's answers; reference/geodesic_batch.f explains the columns. A photon from
- * the hole has to end at the horizon, one from the sky far away in the direction GeoKerr found. The solvers cannot be told
- * which way a photon starts, so select inward paths with nonnegative initial dmu/dlambda.
- *
- * Built twice: geokerr_validation tests geokerr_cuda.cu, geokerr_final_validation tests geokerr_improved.cu.
- * NullPath does not use them; tests/test_geokerr.cu checks its own functions with all the photons.
- */
-
+// Check the numerical CUDA integrators on the subset of the FLINT
+// grid that starts inward with nonnegative initial polar velocity.
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -73,7 +64,7 @@ int main(int argc, char** argv) {
         double spin, radius, theta, lambda, p_theta, mu, phi;
         int sign, fate;
         if (std::fscanf(file, "%lf %lf %lf %lf %lf %d %d %lf %lf", &spin, &radius, &theta, &lambda, &p_theta, &sign, &fate, &mu, &phi) != 9) {
-            std::printf("[fail] photon %d is not what geodesic_batch writes\n", i + 1);
+            std::printf("[fail] photon %d has malformed coordinates\n", i + 1);
             return 1;
         }
         if (p_theta < 0.0 || sign < 0) continue;
@@ -87,7 +78,7 @@ int main(int argc, char** argv) {
     const int n = (int)a.size();
     std::vector<double> E(n, 1.0), r(n), mu(n), phi(n), t(n);
     // At r ~ 9000 the widest rays still have ~0.008 rad to travel.
-    // Follow them farther before comparing angles with GeoKerr at infinity.
+    // Follow them farther before comparing angles with the FLINT values at infinity.
     const double target = check == Check::Direction ? 1e4 : 1e7;
     SOLVER(a.data(), r0.data(), mu0.data(), E.data(), L.data(), Q2.data(), r.data(), mu.data(), phi.data(), t.data(), n, 20000, target);
 
@@ -114,6 +105,6 @@ int main(int argc, char** argv) {
         std::puts("[fail] geodesic comparison");
         return 1;
     }
-    std::puts(check == Check::Sky ? "[pass] fates and sky directions agree with GeoKerr" : "[pass] inward motion and radial turns");
+    std::puts(check == Check::Sky ? "[pass] fates and sky directions agree with FLINT" : "[pass] inward motion and radial turns");
     return 0;
 }

@@ -80,15 +80,15 @@ int gkval_write_file_atomic(const char* filepath, const char* content) {
 // =============================================================================
 
 int gkval_init_session(gkval_session_t* session, const char* run_dir,
-                      gkval_solver_t* geokerr_solver, gkval_solver_t* port_solver) {
-    if (!session || !run_dir || !geokerr_solver || !port_solver) {
+                      gkval_solver_t* reference_solver, gkval_solver_t* port_solver) {
+    if (!session || !run_dir || !reference_solver || !port_solver) {
         return GKVAL_ERROR_INVALID_ARG;
     }
     
     memset(session, 0, sizeof(*session));
     strncpy(session->run_dir, run_dir, sizeof(session->run_dir) - 1);
     
-    session->geokerr_solver = geokerr_solver;
+    session->reference_solver = reference_solver;
     session->port_solver = port_solver;
     session->start_time = gkval_get_timestamp();
     session->last_checkpoint_time = session->start_time;
@@ -116,8 +116,8 @@ int gkval_init_session(gkval_session_t* session, const char* run_dir,
 }
 
 int gkval_load_session(gkval_session_t* session, const char* run_dir,
-                      gkval_solver_t* geokerr_solver, gkval_solver_t* port_solver) {
-    int ret = gkval_init_session(session, run_dir, geokerr_solver, port_solver);
+                      gkval_solver_t* reference_solver, gkval_solver_t* port_solver) {
+    int ret = gkval_init_session(session, run_dir, reference_solver, port_solver);
     if (ret != GKVAL_SUCCESS) {
         return ret;
     }
@@ -261,7 +261,7 @@ static int compare_fields(gkval_session_t* session, gkval_case_result_t* result)
             }
             
             // Read data from both solvers
-            if (session->geokerr_solver->read_field(session->geokerr_solver, field, start, n, geokerr_data) != 0 ||
+            if (session->reference_solver->read_field(session->reference_solver, field, start, n, geokerr_data) != 0 ||
                 session->port_solver->read_field(session->port_solver, field, start, n, port_data) != 0) {
                 free(geokerr_data);
                 free(port_data);
@@ -299,7 +299,7 @@ static int compare_fields(gkval_session_t* session, gkval_case_result_t* result)
             }
             gkval_update_invariants(&result->invariants, field, geokerr_data, port_data, n);
             
-            // Quantize and hash GeoKerr data (the reference)
+            // Quantize and hash the Hamiltonian reference
             size_t quantized_len = n * sizeof(uint64_t);
             uint8_t* quantized = malloc(quantized_len);
             if (!quantized) {
@@ -366,8 +366,8 @@ static int record_case(gkval_session_t* session, gkval_case_result_t* result) {
     // Capture grid info and turning points from reference solver for ledger
     double lam0 = 0.0, dlam = 0.0;
     int tpmi = -1, tpri = -1;
-    if (gkval_geokerr_get_grid_info(session->geokerr_solver, &lam0, &dlam) != GKVAL_SUCCESS ||
-        gkval_geokerr_get_tp_indices(session->geokerr_solver, &tpmi, &tpri) != GKVAL_SUCCESS)
+    if (gkval_reference_get_grid_info(session->reference_solver, &lam0, &dlam) != GKVAL_SUCCESS ||
+        gkval_reference_get_tp_indices(session->reference_solver, &tpmi, &tpri) != GKVAL_SUCCESS)
         return GKVAL_ERROR_IO;
     // Store invariants and bit patterns
     result->invariants.tpmi = (uint64_t)(tpmi);
@@ -396,7 +396,7 @@ int gkval_validate_case(gkval_session_t* session, uint64_t case_id,
     result->inputs = *inputs;
     gkval_init_invariants(&result->invariants);
 
-    gkval_solver_t* reference = session->geokerr_solver;
+    gkval_solver_t* reference = session->reference_solver;
     gkval_solver_t* port = session->port_solver;
     if (reference->init_case(reference, inputs) != GKVAL_SUCCESS) return GKVAL_ERROR_IO;
     if (port->init_case(port, inputs) != GKVAL_SUCCESS) {

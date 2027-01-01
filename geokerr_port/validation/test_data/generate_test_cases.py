@@ -31,7 +31,7 @@ def generate_elliptic_integral_tests(num_tests=5000):
         tests.append({
             'type': 'RF',
             'x': x, 'y': y, 'z': z, 'p': 0.0,
-            'expected': 0.0  # To be filled by FORTRAN
+            'expected': 0.0
         })
     
     # RD(x,y,z) tests - requires x,y ≥ 0, z > 0, with at most one of x,y zero
@@ -91,7 +91,7 @@ def save_test_cases(elliptic_tests, output_dir):
     with open(output_dir / 'test_cases.json', 'w') as f:
         json.dump(all_tests, f, indent=2)
     
-    # Save elliptic integrals as FORTRAN-readable format
+    # The CUDA validator and FLINT generator read these rounded arguments.
     with open(output_dir / 'elliptic_inputs.dat', 'w') as f:
         f.write(f"{len(elliptic_tests)}\n")
         for test in elliptic_tests:
@@ -114,16 +114,10 @@ def main():
     elliptic_tests = generate_elliptic_integral_tests(5000)
     
     # Save test cases
-    output_dir = Path(__file__).parent / 'test_data'
+    output_dir = Path(__file__).parent
     test_file = save_test_cases(elliptic_tests, output_dir)
     
-    print(f"\\nTest generation complete!")
-    print(f"Next steps:")
-    print(f"  1. Run FORTRAN geokerr on these inputs to generate reference data")
-    print(f"  2. Implement CUDA Carlson elliptic integrals") 
-    print(f"  3. Implement CUDA semi-analytic geodesic solver")
-    print(f"  4. Validate CUDA against FORTRAN reference")
-    
+    print("Run make_elliptic_reference.py to evaluate these inputs with FLINT.")
     return test_file
 
 if __name__ == '__main__':

@@ -326,10 +326,7 @@ class GeodeticTestGenerator:
         output_file = self.output_dir / 'master_test_suite.json'
         with open(output_file, 'w') as f:
             json.dump(test_suite, f, indent=2)
-        
-        # Generate FORTRAN input files for reference validation
-        self.generate_fortran_inputs(systematic_tests, edge_cases)
-        
+
         # Generate validation plots
         self.generate_test_coverage_plots(test_suite)
         
@@ -343,26 +340,6 @@ class GeodeticTestGenerator:
         
         return test_suite
     
-    def generate_fortran_inputs(self, systematic_tests, edge_cases):
-        """Generate FORTRAN-compatible input files for validation"""
-        
-        all_tests = systematic_tests + edge_cases
-        
-        # Save as FORTRAN input format
-        fortran_file = self.output_dir / 'validation_inputs.dat'
-        with open(fortran_file, 'w') as f:
-            f.write(f"{len(all_tests)}\n")
-            for test in all_tests:
-                a = test['a']
-                M = 1.0  # Geometric units
-                b = test['b'] 
-                r0 = test['r0']
-                theta0 = test['theta0']
-                phi0 = 0.0  # Standard
-                f.write(f"{a:15.8e} {M:15.8e} {b:15.8e} {r0:15.8e} {theta0:15.8e} {phi0:15.8e}\n")
-        
-        print(f"FORTRAN input file: {fortran_file}")
-        
     def generate_test_coverage_plots(self, test_suite):
         """Generate visualization of test parameter coverage"""
         
@@ -433,8 +410,7 @@ def main():
     test_suite = generator.save_test_suite()
     
     print(f"\n✅ COMPREHENSIVE TEST SUITE READY")
-    print(f"Use this for validating CUDA port against FORTRAN reference")
-    
+
     return test_suite
 
 if __name__ == '__main__':

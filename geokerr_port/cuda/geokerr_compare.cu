@@ -1,14 +1,6 @@
-/**
- * Compares geokerr_complete.cu with the original GeoKerr.
- *
- * geodesic_reference.dat holds photons and GeoKerr's answers; reference/geodesic_batch.f explains the columns. The solver
- * finds only the latitude a photon came from, not its azimuth, and cannot tell that a photon came from the hole. So this
- * looks at the photons from the sky, and at mu = cos(theta) far away from the hole.
- *
- * Also check all eight orbit classes, Mino times, and impossible paths.
- * Test the affine sampler independently of the Fortran wrapper’s resampling.
- */
-
+// Exercise the public CUDA API against independent FLINT and Hamiltonian
+// solutions. Camera azimuth is backward in time, opposite to the endpoint API.
+#include "nullpath.h"
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -22,10 +14,10 @@ extern "C" void compute_geokerr_complete_cuda(
     int n_cases
 );
 
-extern "C" int geokerr_complete_stream_cuda(
-    double u0, double uf, double mu0, double spin, double L, double Q,
-    double start, double step, int n, double* u, double* mu, double* t, double* phi, double* affine
-);
+using nullpath::Branch;
+using nullpath::Endpoint;
+using nullpath::Orbit;
+using nullpath::Ray;
 
 // Independent endpoint values from 66-digit quadrature of du/sqrt(U),
 // substituting u = u_turn +/- x^2 on each leg. Taylor integration of
@@ -155,61 +147,227 @@ static int check_stream() {
             return 1;
         }
     }
+    // A Schwarzschild orbit with L = 0 crosses one pole before returning
+    // to r = 10. The azimuth must follow the new meridian.
+    const Ray polar{.1, .1, 0, 0, 0, 36, 1, 1, Branch::AfterTurn};
+    Endpoint end;
+    if (nullpath::nullpath_trace(&polar, &end, 1) != cudaSuccess ||
+        end.polar_turns != 1 || end.phi != std::acos(-1.0) ||
+        geokerr_complete_stream_cuda(.1, .1, 0, 0, 0, 36, end.affine, 0, 1, u, mu, t, phi, affine) ||
+        phi[0] != std::acos(-1.0) || fabs(u[0]-.1) > 1e-13 || fabs(mu[0]-end.mu) > 1e-12)
+        return 1;
     std::puts("[pass] affine samples before and after the radial turn");
     return 0;
 }
 
+// Hamilton's equations at fixed u. Exercise independently specified
+// branches, winding azimuths and the analytic radial Schwarzschild limit.
+static int check_coordinates() {
+    const Ray rays[] = {
+        {.01, .1, -.8, .5, 2, 36, 1, 1, Branch::AfterTurn},
+        {.035, .06, .25, .9, -1.8, 27.0000001, 1, -1, Branch::AfterTurn},
+        {.035, .48, .25, 0, 2, 22.999, 1, -1, Branch::Direct},
+        {.12, .025, -.15, -.5, 2.5, 9, -1, 1, Branch::Direct},
+        {.05, .1, -.6, 0, 0, 0, 1, 1, Branch::First},
+        {.01, .01, -.8, .5, 2, 36, 1, 1, Branch::Direct},
+        {.01, .01, -.8, .5, 2, 36, 1, 1, Branch::AfterTurn},
+        {.05, .1, -.6, 0, 0, 0, 1, 1, Branch::AfterTurn},
+        {.1, .01, -.8, .5, 2, 36, 1, 1, Branch::Direct},
+    };
+    const struct {
+        int radial, polar;
+        double affine, mu, t, phi;
+    } expected[] = {
+        {1, 1, 111.2601524050009, .44510145784581295, 125.09812747972572, 3.555883292524319},
+        {1, 8, 82.21059922568355, .796365803262582, 163.05754182185981, -18.057157196459407},
+        {0, 4, 45.970530401905506, .6710232555201909, 92.3852536807549, 12.287236401507402},
+        {0, 0, 32.28832104274112, .14407646002894783, 35.99892542557203, .23924521808898253},
+        {0, 0, 10, -.6, 10+2*log(18./8), 0},
+        {0, 0, 0, -.8, 0, 0}
+    };
+    Endpoint results[sizeof(rays)/sizeof(Ray)];
+    if (nullpath::nullpath_trace(rays, results, sizeof(rays)/sizeof(Ray)) != cudaSuccess) return 1;
+    int errors = 0;
+    for (size_t i = 0; i < sizeof(expected)/sizeof(expected[0]); ++i) {
+        const auto& r = results[i];
+        const auto& e = expected[i];
+        if (!(r.radial_turns == e.radial && r.polar_turns == e.polar &&
+              fabs(r.affine-e.affine) < 1e-11 && fabs(r.t-e.t) < 1e-11 &&
+              fabs(r.mu-e.mu) < 1e-12 && fabs(r.phi-e.phi) < 1e-12)) {
+            std::printf("[fail] fixed radius %zu: %d %d %.16g %.16g %.16g %.16g\n",
+                        i, r.radial_turns, r.polar_turns, r.affine, r.mu, r.t, r.phi);
+            ++errors;
+        }
+    }
+    errors += !(results[6].radial_turns == 1 && results[6].affine > results[0].affine);
+    errors += results[7].orbit != Orbit::MissingTurn || results[8].orbit != Orbit::MissingTurn;
+    std::printf("Finite coordinates and radial branches: %d wrong\n", errors);
+    return errors;
+}
+
+// The two equatorial orbits straddle the forbidden interval. Each
+// endpoint lies one or two binary64 steps from the rounded turn. Use
+// 75 digit quadrature in sqrt(|u-u_turn|) on both legs. The direct
+// orbit uses one step in u. The last two are principal null rays
+// (L=a, Q=0), for which U=1 and d phi/du=a/(1-2u+a^2 u^2).
+static int check_short_and_horizon_paths() {
+    const Ray rays[] = {
+        {.2076789525343806, .20767895253438057, 0, .5, 6, 0, 1, 1, Branch::AfterTurn},
+        {.5326505049663084, .5326505049663085, 0, .5, 6, 0, -1, 1, Branch::AfterTurn},
+        {.125, std::nextafter(.125, 1.), .2, .5, 2, 36, 1, 1, Branch::Direct},
+        {.125, .6964322291925094, 0, .9, .9, 0, 1, 1, Branch::Direct},
+        {.125, .9955477860815312, 0, .99999, .99999, 0, 1, 1, Branch::Direct}
+    };
+    const double expected[][5] = {
+        {1.0726918851322796e-8, 0, 6.693743642348055e-8, 4.016246185408833e-7, 2.487081550414668e-7},
+        {1.3837698631141616e-8, 0, 3.462896072777336e-7, 2.0777376436664086e-6, 4.87729676746377e-8},
+        {3.826542799353694e-17, .20000000000000023, 8.566763564183465e-17, 3.2519527013991358e-15, 2.449370045866299e-15},
+        {.5714322291925094, 0, 36.96924077146897, 128.81509286706586, 6.564110105645932},
+        {.8705477860815312, 0, 3646.698820474925, 7346.4100005486625, 6.995527875225364}
+    };
+    constexpr int count = sizeof(rays)/sizeof(Ray);
+    Endpoint results[count];
+    if (nullpath::nullpath_trace(rays, results, count) != cudaSuccess) return 1;
+    int wrong = 0;
+    for (int i = 0; i < count; ++i) {
+        const auto& p = results[i];
+        if (int(p.orbit) <= 0 || p.radial_turns != int(i < 2) || p.polar_turns != 0) ++wrong;
+        const double observed[] = {p.mino_time, p.mu, p.phi, p.t, p.affine};
+        for (int j = 0; j < 5; ++j) {
+            const double value = expected[i][j];
+            if (!(fabs(observed[j]-value) <= 5e-14*fabs(value))) {
+                std::printf("[fail] short or horizon ray %d field %d: %.17g vs %.17g\n", i, j, observed[j], value);
+                ++wrong;
+            }
+        }
+    }
+    std::printf("Short paths and endpoints near the horizon: %d wrong\n", wrong);
+    return wrong;
+}
+
+// Adjacent binary64 values on either side of the double root at r=3.
+// At Q above the boundary the ray visits 1/r=.06 twice. Select the
+// outgoing event explicitly. Mino time comes from 76-digit quadrature,
+// with the remaining coordinates from canonical Hamiltonian integration.
+static int check_capture_boundary() {
+    const Ray rays[] = {
+        {.035, .48, .25, 0, 2, std::nextafter(23., 0.), 1, -1, Branch::Direct},
+        {.035, .06, .25, 0, 2, std::nextafter(23., 24.), 1, -1, Branch::AfterTurn},
+        {.035, .48, .25, .9, -1.8, std::nextafter(27., 0.), 1, -1, Branch::Direct},
+        {.035, .06, .25, .9, -1.8, std::nextafter(27., 28.), 1, -1, Branch::AfterTurn},
+        {.035, .06, .25, 0, 2, 23, 1, -1, Branch::AfterTurn},
+        {.035, .06, .25, .9, -1.8, 27, 1, -1, Branch::AfterTurn}
+    };
+    const double expected[][5] = {
+        {7.388169852134886, -.3735205876414641, 37.975719542112934, 229.3733395351989, 91.6334860031205},
+        {7.602168952279902, -.9221375068211066, 39.2685926697545, 246.29415116210905, 108.89229346982829},
+        {7.670361711181632, .9011703852634878, -28.206386564689463, 237.53575035169206, 97.04300676421758},
+        {7.877212056947713, .6333573761050346, -30.942936683364806, 257.7445616162886, 114.60892429856652}
+    };
+    Endpoint results[6];
+    if (nullpath::nullpath_trace(rays, results, 6) != cudaSuccess) return 1;
+    int errors = 0;
+    for (int i = 0; i < 4; ++i) {
+        const auto& p = results[i];
+        const auto& e = expected[i];
+        if (!(p.radial_turns == i%2 && fabs(p.mino_time-e[0]) < 1e-12 && fabs(p.mu-e[1]) < 1e-12 &&
+              fabs(p.phi-e[2]) < 1e-11 && fabs(p.t-e[3]) < 1e-11 && fabs(p.affine-e[4]) < 1e-11))
+            ++errors;
+    }
+    errors += results[4].orbit != Orbit::Critical || results[5].orbit != Orbit::Critical;
+    std::printf("Critical orbits and nearest neighbors: %d wrong\n", errors);
+    return errors;
+}
+
+// Locate crossings independently by solving mu(lambda) = target on
+// Hamiltonian trajectories. The fourth hit is just after a radial turn.
+static int check_crossings() {
+    const nullpath::LatitudeRay queries[] = {
+        {.01, 0, -.8, .5, 2, 36, 1, 1, 1},
+        {.035, .4, .25, .9, -1.8, 27.0000001, 1, -1, 4},
+        {.05, .6, .65, .95, .15, -.1, 1, -1, 1},
+        {.05, 0, .65, .95, .15, -.1, 1, -1, 1},
+        {.01, 0, -.8, .5, 2, 36, 1, 1, 3}
+    };
+    const double expected[][4] = {
+        {.14498713467483876, 95.97629066363116, 102.52195338191483, .47560070994417314},
+        {.33331940874542515, 47.44939999471183, 88.89766975891877, -9.114998534571424},
+        {.18252949152723405, 14.495340564269224, 17.74038073737943, .07047831039424927}
+    };
+    nullpath::Crossing hits[5];
+    if (nullpath::nullpath_cross(queries, hits, 5) != cudaSuccess) return 1;
+    int errors = 0;
+    for (int i = 0; i < 3; ++i) {
+        const auto& p = hits[i].event;
+        const auto& e = expected[i];
+        if (!(p.radial_turns == (i == 1) && fabs(p.mu-queries[i].target) < 1e-12 &&
+              fabs(hits[i].u-e[0]) < 1e-12 && fabs(p.affine-e[1]) < 1e-11 &&
+              fabs(p.t-e[2]) < 1e-11 && fabs(p.phi-e[3]) < 1e-11))
+            ++errors;
+    }
+    errors += hits[3].event.orbit != Orbit::PolarLimit || hits[4].event.orbit != Orbit::BeyondExterior;
+    std::printf("Latitude crossings: %d wrong\n", errors);
+    return errors;
+}
+
 int main() {
     const int orbit_errors = check_orbits();
+    const int coordinate_errors = check_coordinates() + check_crossings() + check_capture_boundary()
+                                + check_short_and_horizon_paths();
     const int stream_errors = check_stream();
     if (stream_errors) std::puts("[fail] affine sampling");
     const char* path = "../validation/test_data/geodesic_reference.dat";
     std::FILE* file = std::fopen(path, "r");
     int rows = 0;
-    if (!file || std::fscanf(file, "%d", &rows) != 1) {
+    if (!file || std::fscanf(file, "%d", &rows) != 1 || rows != 384) {
         std::printf("[fail] cannot read %s from here\n", path);
         return 1;
     }
-    std::vector<double> u0, mu0, a, L, Q2, mu_ref;
-    std::vector<int> su, sm;
-    for (int i = 0; i < rows; i++) {
+    std::vector<Ray> rays;
+    struct Camera { int sky; double mu, phi, tolerance; };
+    std::vector<Camera> expected;
+    for (int i = 0; i < rows; ++i) {
         double spin, radius, theta, lambda, p_theta, mu, phi;
         int sign, from_sky;
         if (std::fscanf(file, "%lf %lf %lf %lf %lf %d %d %lf %lf", &spin, &radius, &theta, &lambda, &p_theta, &sign, &from_sky, &mu, &phi) != 9) {
-            std::printf("[fail] photon %d is not what geodesic_batch writes\n", i + 1);
+            std::printf("[fail] malformed photon %d\n", i + 1);
             return 1;
         }
-        if (!from_sky) continue;
         const double c = fabs(cos(theta)) < 1e-15 ? 0.0 : cos(theta);
-        u0.push_back(1.0 / radius); mu0.push_back(c); a.push_back(spin); L.push_back(lambda);
-        Q2.push_back(p_theta * p_theta + c * c * (lambda * lambda / (sin(theta) * sin(theta)) - spin * spin));
-        su.push_back(sign); sm.push_back(p_theta < 0.0 ? -1 : 1); mu_ref.push_back(mu);
+        const double q = p_theta*p_theta + c*c*(lambda*lambda/(sin(theta)*sin(theta))-spin*spin);
+        rays.push_back({1/radius, 0, c, spin, lambda, q, sign, p_theta < 0 ? -1 : 1, Branch::First});
+        // At a polar extremum converting the camera momentum to binary64
+        // Q can change the initial speed by O(sqrt(machine epsilon)).
+        expected.push_back({from_sky, mu, -phi, p_theta == 0 && c != 0 ? 1e-8 : 1e-10});
     }
     std::fclose(file);
-
-    const int n = (int)u0.size();
-    std::vector<double> uf(n, 0.0), mino_time(n), mu(n);
-    std::vector<int> ncase(n);
-    std::vector<char> valid(n);
-    compute_geokerr_complete_cuda(u0.data(), uf.data(), mu0.data(), a.data(), L.data(), Q2.data(), su.data(), sm.data(),
-                                  mino_time.data(), mu.data(), ncase.data(), valid.data(), n);
-
-    int lost = 0, wrong = 0;
-    double worst = 0.0;
-    for (int i = 0; i < n; i++) {
-        if (!valid[i] || !std::isfinite(mu[i])) lost++;
-        else {
-            const double error = fabs(mu[i] - mu_ref[i]);
-            if (error > worst) worst = error;
-            if (!(error < 1e-3)) wrong++;
-        }
-    }
-    std::printf("%d photons from the sky: no number for %d, mu at least 1e-3 off for %d, max error %.3e\n",
-                n, lost, wrong, worst);
-    if (n == 0 || lost + wrong + orbit_errors + stream_errors != 0) {
-        std::puts("[fail] endpoint comparison");
+    std::vector<Endpoint> results(rows);
+    const auto status = nullpath::nullpath_trace(rays.data(), results.data(), rows);
+    if (status != cudaSuccess) {
+        std::puts(cudaGetErrorString(status));
         return 1;
     }
-    std::puts("[pass] endpoint latitudes agree with GeoKerr");
+    int wrong = 0, captures = 0;
+    double worst = 0;
+    for (int i = 0; i < rows; ++i) {
+        const auto& r = results[i];
+        const auto& e = expected[i];
+        if (!e.sky) {
+            ++captures;
+            wrong += r.orbit != Orbit::Captured;
+            continue;
+        }
+        const double dm = fabs(r.mu - e.mu), dp = fabs(r.phi - e.phi);
+        worst = fmax(worst, fmax(dm, dp));
+        if (!(static_cast<int>(r.orbit) > 0 && r.radial_turns == (rays[i].su > 0) &&
+              r.t == INFINITY && r.affine == INFINITY && dm < e.tolerance && dp < e.tolerance)) {
+            std::printf("[fail] photon %d: orbit %d, mu error %.4g, phi error %.4g\n", i+1, int(r.orbit), dm, dp);
+            ++wrong;
+        }
+    }
+    std::printf("%d photons, %d captures, %d wrong, maximum mu or phi error %.3e\n",
+                rows, captures, wrong, worst);
+    if (captures != 96 || wrong + orbit_errors + coordinate_errors + stream_errors != 0) return 1;
+    std::puts("[pass] captures and sky coordinates agree with FLINT");
     return 0;
 }

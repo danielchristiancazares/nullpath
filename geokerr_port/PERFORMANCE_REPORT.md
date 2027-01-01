@@ -1,6 +1,6 @@
-# GEOKERR CUDA PORT - FINAL PERFORMANCE REPORT
+# Historical benchmarks of the early prototypes
 
-> **Correction, December 2026: do not use the results in this report.** "Success" counted every calculation that returned a number, right or wrong. Compared with GeoKerr, all three geodesic solvers are wrong. So was R_J, one of the four elliptic integrals, until it was fixed. The ray tracing speeds come from programs that call no solver. `README.md` has the real status.
+> **The timing and accuracy claims below are invalid.** These prototypes counted any finite result as correct. Two of them timed programs that called no trajectory solver. See the [trajectory guide](README.md) and [independent checks](validation/README.md) for the current CUDA implementation.
 
 ## Executive Summary
 

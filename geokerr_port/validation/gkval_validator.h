@@ -46,7 +46,7 @@ typedef struct {
     gkval_cursor_t cursor;
     
     // Solvers
-    gkval_solver_t* geokerr_solver;
+    gkval_solver_t* reference_solver;
     gkval_solver_t* port_solver;
     
     // Runtime state
@@ -108,11 +108,11 @@ typedef struct {
 
 // Initialize validation session
 int gkval_init_session(gkval_session_t* session, const char* run_dir,
-                      gkval_solver_t* geokerr_solver, gkval_solver_t* port_solver);
+                      gkval_solver_t* reference_solver, gkval_solver_t* port_solver);
 
 // Load existing session for resume
 int gkval_load_session(gkval_session_t* session, const char* run_dir,
-                      gkval_solver_t* geokerr_solver, gkval_solver_t* port_solver);
+                      gkval_solver_t* reference_solver, gkval_solver_t* port_solver);
 
 // Save session state and cleanup
 int gkval_cleanup_session(gkval_session_t* session);

@@ -1,48 +1,106 @@
-# GEOKERR CUDA PORT PROJECT
+# NullPath photon trajectories
 
-An unfinished CUDA port of GeoKerr (Dexter & Agol 2009). GeoKerr finds the path of light around a spinning black hole from elliptic integrals instead of many small steps.
+NullPath implements the Kerr photon equations of [Dexter and Agol (2009)](https://doi.org/10.1088/0004-637X/696/2/1616) in CUDA C++17. Trace a batch of rays to a radius, find where each ray crosses a latitude, or sample a ray at equal intervals of affine time. No external trajectory library, Fortran compiler or Python installation is required to build or run the solver.
 
-NullPath's renderer uses nothing from the port. It uses the original GeoKerr as an outside check: `make run-geokerr` in the main folder.
+## Build and run
 
-## Status
+Run these commands **from the repository root**. The examples target an A100. Change `SM=80` to `SM=89` for an L4.
 
-| Part | State |
-|---|---|
-| Original GeoKerr in `reference/geokerr_original.f` | The renderer agrees with its 384 capture and sky checks. The independent study below also checks coordinates and affine times on a separate set of rays. |
-| Elliptic integrals in `cuda/carlson_elliptic.cu` | All 15,005 checks pass, including 5,000 reference values, scaled arguments and special cases. |
-| Numerical geodesics in `cuda/geokerr_cuda.cu` and `geokerr_improved.cu` | Both trace inward rays with nonnegative initial polar velocity in μ. Each agrees with GeoKerr on 64 captures, 160 radial turns and all 160 sky directions to 0.001 radian. |
-| Endpoint solver in `cuda/geokerr_complete.cu` | Computes Mino time and final latitude. Tests cover all eight orbit classes, unreachable paths and 288 sky latitudes. This solver does not compute sky azimuth. |
-| Mino time: `cuda/mino_time_cuda.cu` | Unfinished. There are no reference values to check it with. |
-| Ray tracers: `cuda/blackhole_raytracer.cu`, `geokerr_ray_tracer.cu` | Outlines that call no solver. In the first every ray falls into the hole, in the second every ray escapes. |
-| `validation/`: gkval | CUDA integrates to each requested affine time. The Fortran wrapper interpolates at those times. The validation directory can build both the original FP64 reference and a more precise reference. The original FP64 calculation can differ by more than two ULPs. |
-
-## Checks
-
-```bash
-make validate         # Carlson elliptic integrals
-make compare          # Orbit classes, Mino times and latitudes
-make accuracy         # Independent Hamiltonian study of 56 rays on Linux with Python and mpmath
-make directions       # Inward motion, radial turns, captures and sky directions
-make test             # All three checks above
-make reference-data   # Regenerate reference photon data with Fortran and run the checks
-make cuda             # Build all CUDA programs
-make -C validation test    # Compare all five fields on two grids
-make -C validation native  # Also build the original FP64 comparison
+```sh
+make SM=80 trajectories
+echo "0.01 0.1 -0.8 0.5 2 36 1 1 direct" | ./bin/trajectories
+echo "0.01 0.1 -0.8 0.5 2 36 1 1 return" | ./bin/trajectories
 ```
 
-Run these commands in this directory. Set `SM` for your GPU, for example `make SM=90 test` for an H100. The separate validation directory tests sampling and how the comparison tool records the first mismatch.
+Both rows describe the same photon. It starts at 100 M and meets the sphere at 10 M twice. The solver separates the two events.
 
-The [accuracy study](validation/README.md#independent-accuracy-study) evaluates the original double precision routine directly. It also checks the CUDA affine solver over all eight orbit classes, including rays on either side of the capture boundary. This study uses neither interpolation nor the modified Fortran build.
+| Visit | Radial turns | Polar turns | μ | φ (rad) | t | Affine parameter |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Inward | 0 | 0 | −0.361331 | 0.336596 | 97.012041 | 91.784707 |
+| Outward | 1 | 1 | 0.445101 | 3.555883 | 125.098127 | 111.260152 |
 
-## Test Data
+## Input and output
 
-In `validation/test_data/`:
-- `elliptic_inputs.dat` and `elliptic_reference.dat`: arguments of the elliptic integrals and proven values. `make_elliptic_reference.py` writes the values.
-- `geodesic_inputs.dat` and `geodesic_reference.dat`: photons, written by `make_geodesic_inputs.py`, and GeoKerr's answers, written by `reference/geodesic_batch.f`.
-- `mino_time_inputs.dat`: cases without reference values.
+Give one row per ray on standard input. Blank lines and lines beginning with `#` are ignored. Each mode prints a header followed by rows in input order. The [public header](cuda/nullpath.h) declares the host functions and their array types. A CUDA error applies to a whole batch. Each orbit code describes one ray.
 
-## References
+Lengths use M = 1 and the photon has energy E = 1. Choose finite endpoints outside the event horizon. Set `u0` to the initial inverse radius 1/r, `mu0` to cos θ and `a` to the signed spin with |a| < 1. `L` is the axial angular momentum and `Q` is the Carter constant, which can be negative. In Boyer–Lindquist coordinates,
 
-- Dexter & Agol (2009): "A Fast New Public Code for Computing Photon Orbits in a Kerr Spacetime"
-- Carlson (1995): "Numerical computation of real or complex elliptic integrals"
-- Original geokerr: https://faculty.washington.edu/agol/geokerr/
+```text
+Q = p_theta² + mu0² (L² / (1 − mu0²) − a²)
+```
+
+`su` and `sm` are the initial signs (+1 or −1) of the changes in inverse radius and μ respectively. Positive `su` points inward. Positive `sm` points north. The solver follows a future directed photon and reports changes in t and φ starting at zero. It keeps every winding in φ. To compare the endpoint with the renderer’s backward camera trace, use the signs of the stored p_r and p_θ for `su` and `sm`, then negate the reported φ.
+
+### Prescribe a radius
+
+```text
+--radius    u0 uf mu0 a L Q su sm first|direct|return
+```
+
+This is the default. Set `uf` to the destination inverse radius. `first` chooses the direct leg if reachable and otherwise follows the photon through a radial turn. `direct` requires zero turns. `return` requires one, including when the starting and ending radii coincide. Set `uf = 0` for the sky. For a path from infinity back to infinity, use `u0 = uf = 0` and `return`.
+
+`nullpath_trace` returns the orbit code, radial and polar turn counts, elapsed Mino time, μ, φ, coordinate time and affine distance. At infinity the two latter quantities diverge. A nonpositive orbit code indicates that the requested event has no computed coordinates.
+
+### Prescribe a latitude
+
+```text
+--latitude  u0 target_mu mu0 a L Q su sm encounter
+```
+
+`nullpath_cross` finds an isolated intersection with μ = `target_mu`. Count from 1, excluding the launch event. The first output column gives the inverse radius. The remaining columns are the same as for a prescribed radius. These commands find the two equatorial crossings of the example photon.
+
+```sh
+echo "0.01 0 -0.8 0.5 2 36 1 1 1" | ./bin/trajectories --latitude
+echo "0.01 0 -0.8 0.5 2 36 1 1 2" | ./bin/trajectories --latitude
+```
+
+### Prescribe affine times
+
+```text
+--affine    u0 uf mu0 a L Q start step count
+```
+
+`geokerr_complete_stream_cuda` returns `count` samples at `start + i × step` for i starting at zero. Each row gives affine time, u, μ, φ and t. Here `uf` selects the initial direction. Values at least as large as `u0` point inward. The initial polar velocity points toward the equator, or north from the equator. Start at finite radius and choose nonnegative times outside the horizon. The last sample may lie beyond a turn.
+
+### Orbit codes
+
+The positive codes follow Table 1 of Dexter and Agol.
+
+| Code | Meaning |
+| ---: | --- |
+| 1, 2 | Outer or inner region of a cubic with three real roots |
+| 3 | Cubic with a complex pair |
+| 4 | Constant radial potential |
+| 5 | Quartic with two real roots |
+| 6 | Quartic without real roots |
+| 7, 8 | Outer or inner region of a quartic with four real roots |
+| 0 | Invalid parameters or disconnected radial regions |
+| −1 | Requested radial branch does not exist |
+| −2 | Critical or unresolved double radial root |
+| −3 | Impossible polar motion or no isolated encounter at the requested latitude |
+| −4 | Numerical integration did not resolve the coordinates |
+| −5 | A ray aimed at the sky falls into the hole |
+| −6 | The requested latitude encounter lies beyond the horizon or infinity |
+
+## How the solver works
+
+The [endpoint solver](cuda/geokerr_complete.cu) separates the motion using Mino time τ. Define K = Q + (L − a)² and C = Q + L² − a². The affine parameter λ satisfies dλ/dτ = r² + a²μ².
+
+```text
+(du/dτ)² = 1 − C u² + 2 K u³ − a² Q u⁴
+(dμ/dτ)² = Q − C μ² − a² μ⁴
+```
+
+For a ray that turns, the solver finds the one radial zero the photon can reach. The slope and curvature there set the scale of a change of variable that removes the singularity. On a return, the solver integrates the interval that the photon traverses twice just once and doubles its contribution. It uses the same quadrature points for Mino time, azimuth, coordinate time and affine distance.
+
+The polar phase determines latitude and turn counts. Carlson’s symmetric integrals give the initial phase and the polar contributions to azimuth and affine distance. A prescribed latitude fixes the phase first. The solver then uses bracketed Newton steps in the new radial variable to locate the event. See [the derivation and A100 measurements](../docs/KERR_ENDPOINTS.md) for the numerical method and its limits.
+
+The [affine sampler](cuda/geokerr_affine.cuh) advances signed velocities through both kinds of turn and retains the rounding residual of each operation. The [renderer](../render.cu) uses its own camera and disk solver for images. Both paths check capture and sky coordinates against the same independent values.
+
+## Verification
+
+From the root, `make SM=80 run-trajectories` checks Carlson integrals, the eight radial classes, the camera grid, branch selection, latitude crossings and affine samples. `make SM=80 run-geokerr` runs the renderer’s camera checks on the CPU after compilation.
+
+The [validation guide](validation/README.md) explains the independent calculations and the 56 ray study. To regenerate the camera and elliptic values, install `python-flint` and run `make -C geokerr_port SM=80 reference-data`. This replaces the fixtures under `validation/test_data/`.
+
+See [the project references](../README.md#geokerr-and-grtrans) for GeoKerr and grtrans, and B. C. Carlson (1995), [Numerical computation of real or complex elliptic integrals](https://arxiv.org/abs/math/9409227), for the symmetric integrals.

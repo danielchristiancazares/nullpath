@@ -1,5 +1,5 @@
 /*
- * GEOKERR VALIDATION CLI TOOL
+ * NULLPATH VALIDATION CLI TOOL
  * 
  * Command-line interface for the comprehensive validation framework.
  * Supports init, validate, audit, and diff operations.
@@ -31,8 +31,6 @@ typedef struct {
 
 typedef struct {
     char run_id[64];
-    char geokerr_exe[512];
-    char work_dir[512];
     int cuda_device;
 } gkval_validate_args_t;
 
@@ -53,7 +51,7 @@ typedef struct {
 // =============================================================================
 
 int cmd_init(const gkval_init_args_t* args) {
-    printf("GEOKERR VALIDATION INIT\n");
+    printf("NULLPATH VALIDATION INIT\n");
     printf("=====================\n");
     printf("Run ID: %s\n", args->run_id);
     printf("Grid: %s, S=%lu, delta=%.6e\n", args->grid_type, args->grid_size, args->grid_delta);
@@ -118,13 +116,12 @@ int cmd_init(const gkval_init_args_t* args) {
     return 0;
 }
 
-extern int geokerr_precision(void);
 
 int cmd_validate(const gkval_validate_args_t* args) {
-    printf("GEOKERR VALIDATION RUN\n");
+    printf("NULLPATH VALIDATION RUN\n");
     printf("====================\n");
     printf("Run ID: %s\n", args->run_id);
-    printf("Reference: GeoKerr with %d-bit reals\n", geokerr_precision());
+    printf("Reference: Hamiltonian with 128-bit reals\n");
     printf("CUDA device: %d\n", args->cuda_device);
 
     char run_dir[1024];
@@ -139,18 +136,16 @@ int cmd_validate(const gkval_validate_args_t* args) {
         return 1;
     }
     
-    // Create solvers (GeoKerr reference vs CUDA port)
-    gkval_solver_t* geokerr_solver = gkval_create_geokerr_solver(
-        args->geokerr_exe, args->work_dir, &manifest.grid);
-    if (!geokerr_solver) {
-        fprintf(stderr, "Error creating GeoKerr solver (NULL)\n");
+    gkval_solver_t* reference_solver = gkval_create_reference_solver(&manifest.grid);
+    if (!reference_solver) {
+        fprintf(stderr, "Error creating Hamiltonian solver (NULL)\n");
         return 1;
     }
     gkval_solver_t* cuda_solver = gkval_create_cuda_solver(
         args->cuda_device, &manifest.grid);
     if (!cuda_solver) {
         fprintf(stderr, "Error creating second solver (NULL).\n");
-        geokerr_solver->cleanup(geokerr_solver);
+        reference_solver->cleanup(reference_solver);
         return 1;
     }
     
@@ -161,10 +156,10 @@ int cmd_validate(const gkval_validate_args_t* args) {
 
     // Initialize validation session
     gkval_session_t session;
-    ret = gkval_init_session(&session, run_dir, geokerr_solver, cuda_solver);
+    ret = gkval_init_session(&session, run_dir, reference_solver, cuda_solver);
     if (ret != GKVAL_SUCCESS) {
         fprintf(stderr, "Error initializing session: %s\n", gkval_strerror(ret));
-        geokerr_solver->cleanup(geokerr_solver);
+        reference_solver->cleanup(reference_solver);
         cuda_solver->cleanup(cuda_solver);
         return 1;
     }
@@ -197,7 +192,7 @@ int cmd_validate(const gkval_validate_args_t* args) {
             printf("First failure: field %s, index %lu\n",
                    gkval_field_to_string(result.first_fail_field),
                    result.first_fail_index);
-            printf("GeoKerr %.17g, CUDA %.17g, absolute error %.3e, ULP distance %lu\n",
+            printf("Hamiltonian %.17g, CUDA %.17g, absolute error %.3e, ULP distance %lu\n",
                    result.reference_value, result.cuda_value, fabs(result.reference_value - result.cuda_value),
                    gkval_ulp_distance(result.reference_value, result.cuda_value));
         } else if (!result.success) {
@@ -229,7 +224,7 @@ int cmd_validate(const gkval_validate_args_t* args) {
     // Cleanup
     for (size_t i = 0; i < GKVAL_MAX_FIELDS; ++i) free(result.seg_leaves[i]);
     if (gkval_cleanup_session(&session) != GKVAL_SUCCESS) ret = GKVAL_ERROR_IO;
-    geokerr_solver->cleanup(geokerr_solver);
+    reference_solver->cleanup(reference_solver);
     cuda_solver->cleanup(cuda_solver);
     
     return (ret == GKVAL_SUCCESS && result.success) ? 0 : 1;
@@ -253,7 +248,7 @@ void print_usage(const char* program) {
     printf("Usage: %s <command> [options]\n\n", program);
     printf("Commands:\n");
     printf("  init     Initialize a new validation run\n");
-    printf("  validate Run validation comparing GeoKerr vs CUDA port\n");
+    printf("  validate Run validation comparing Hamiltonian vs CUDA port\n");
     printf("  audit    Verify cryptographic integrity of results (not implemented)\n");
     printf("  diff     Show differences for failed cases (not implemented)\n\n");
     printf("Use '%s <command> --help' for command-specific help\n", program);
@@ -364,20 +359,17 @@ int main(int argc, char* argv[]) {
         
     } else if (strcmp(command, "validate") == 0) {
         gkval_validate_args_t args = {0};
-        strcpy(args.work_dir, "/tmp/gkval");
         args.cuda_device = 0;
         
         if (argc == 3 && !strcmp(argv[2], "--help")) {
             printf("Usage: %s validate <run-id>\n", argv[0]);
             return 0;
         }
-        if (argc < 3 || argc > 4 || check_run_id(argv[2]) != GKVAL_SUCCESS ||
-            (argc == 4 && (argv[3][0] == '-' || strlen(argv[3]) >= sizeof(args.geokerr_exe)))) {
-            fprintf(stderr, "Usage: %s validate <run-id> [geokerr-exe]\n", argv[0]);
+        if (argc != 3 || check_run_id(argv[2]) != GKVAL_SUCCESS) {
+            fprintf(stderr, "Usage: %s validate <run-id>\n", argv[0]);
             return 1;
         }
         strcpy(args.run_id, argv[2]);
-        if (argc == 4) strcpy(args.geokerr_exe, argv[3]);
 
         return cmd_validate(&args);
         

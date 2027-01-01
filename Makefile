@@ -51,7 +51,14 @@ RENDER_EXE := $(RENDER)$(EXEEXT)
 
 .PHONY: all app test run-test quick-test clean debug render render-run render-fast render-4k
 
-all: app test
+all: app test trajectories
+
+.PHONY: trajectories run-trajectories
+trajectories: $(BIN)
+	$(MAKE) -C geokerr_port SM=$(SM) TRAJECTORIES=../$(BIN)/trajectories$(EXEEXT) trajectories
+
+run-trajectories:
+	$(MAKE) -C geokerr_port SM=$(SM) test
 
 $(BIN):
 ifeq ($(OS),Windows_NT)
@@ -133,7 +140,7 @@ else
 	./$(TEST_SKY_EXE)
 endif
 
-# Shadow and sky against the original GeoKerr, whose answers are in geokerr_port/validation/test_data (host-only)
+# Shadow and sky against independent ball arithmetic (host only)
 .PHONY: test-geokerr run-geokerr
 test-geokerr: $(BIN)
 	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude tests/test_geokerr.cu -o $(TEST_GEOKERR)
