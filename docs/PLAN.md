@@ -1,7 +1,7 @@
 # NullPath — Research-Grade Accuracy Implementation Plan
 
 Purpose
-- Make NullPath a scientifically rigorous, reproducible null‑geodesic tracer and renderer that matches or exceeds current gold standards (e.g., GeoKerr for geodesics; Gyoto/RAPTOR class for ray tracing) on accuracy, with clearly quantified error bars and validation artifacts.
+- Make NullPath a scientifically rigorous, reproducible null‑geodesic tracer and renderer that matches or exceeds current gold standards on accuracy, with clearly quantified error bars and validation artifacts.
 
 Scope
 - Primary focus: scientific accuracy ("research" mode). Non‑research/fast modes are out of scope for this plan.
@@ -43,7 +43,7 @@ Schwarzschild
 - Invariants drift along accepted steps: |H|max ≤ 1e−12, |ΔE/E|, |ΔL/E| ≤ 1e−12.
 
 Kerr
-- Match reference tool (GeoKerr) over a modest grid of (a/M, b/M, θ_obs):
+- Match independent FLINT and Hamiltonian calculations over a modest grid of (a/M, b/M, θ_obs):
   - Δφ agreement ≤ 1e−6 rad (equatorial); ≤ 1e−5 off‑equatorial.
   - Identical fate (escape/capture/spherical) classification.
 - Invariants with Carter constant Q: |H|max ≤ 1e−12, |ΔE/E|, |ΔLz/E|, |ΔQ/Q| ≤ 1e−10.
@@ -103,11 +103,11 @@ WS‑2 — Kerr Accuracy Pack (8–12 days)
    - Disk inner radius r_in = r_isco(a) (analytic expression); expose override.
 3. Validation grid
    - Build a modest set of cases (e.g., a/M ∈ {0,0.5,0.9,0.99}, b/M spanning near‑critical to weak‑field; θ_obs ∈ {π/2, π/3}).
-   - Cross‑validate Δφ, turning radii, and fates vs GeoKerr.
+   - Check Δφ, turning radii and fates against independent quadrature.
 4. Invariants and convergence
    - Track H, E, Lz, Q drift; require research‑mode thresholds. Show p‑order slopes.
 5. Tests & artifacts
-   - GPU tests gated by env; reference CSV from GeoKerr runs (stored under `geokerr_port/validation/test_data/`).
+   - Use the camera grid and independent endpoint values in `trajectories/validation/test_data/`.
    - Plots and summary tables committed.
 
 WS‑3 — Research‑Grade Disk Rendering (Optional, 4–6 days)
@@ -122,7 +122,7 @@ WS‑3 — Research‑Grade Disk Rendering (Optional, 4–6 days)
 WS‑4 — Reproducibility & Tooling (2–3 days)
 1. Sidecar JSON metadata for all outputs (tables, images).
 2. Experiment manifests (YAML/JSON): end‑to‑end reproducible configurations to regenerate figures.
-3. Scripts under `scripts/` for: validation runs, plot generation, and GeoKerr harness.
+3. Run the Hamiltonian accuracy study and plot errors at fixed radius and fixed affine time.
 
 WS‑5 — Repository Restructure and Documentation (2–3 days)
 1. Layout: `src/`, `include/`, `tests/`, `scripts/`, `bin/` (as per AGENTS.md).
@@ -137,10 +137,10 @@ Analytic (Schwarzschild)
 - b_crit exact value; r_min(b) closed form; α(b) PN series at large b; strong‑deflection expansion near b_crit.
 - Datasets: CSV of (b/M, r_min/Rs, α, flags) for several grids; plot residuals.
 
-Cross‑tool (Kerr & Schwarzschild)
-- Use `geokerr_port/reference/*.f` to generate reference tables (M=1 units): Δφ, r_turning, and fates for curated cases.
-- Store reference outputs under `geokerr_port/validation/test_data/` (already present); version them with SHA and parameter stamps.
-- Comparison scripts compute Δ metrics and assert acceptance thresholds.
+Independent calculations (Kerr & Schwarzschild)
+- Use FLINT to enclose the radial roots and evaluate the integrals for the camera grid.
+- Integrate the canonical equations independently at each requested radius and affine time.
+- Compare the same radial branch, observer frame and initial momenta.
 
 Convergence & Invariants
 - For a set of rays: run at multiple tolerances/step sizes; fit slope p; assert expected order within ±0.2.
@@ -201,7 +201,7 @@ Renderer
 
 Tests & scripts
 - `tests/`: schwarzschild_accuracy_tests.cu, kerr_grid_tests.cu, invariants_convergence.cu.
-- `scripts/`: geokerr_harness.py, plot_schwarzschild.py, plot_kerr_grid.py, gen_manifests.py.
+- `scripts/`: plot_schwarzschild.py, plot_kerr_grid.py, gen_manifests.py.
 
 --------------------------------------------------------------------------------
 
@@ -214,7 +214,7 @@ M1 — Schwarzschild Accuracy (Day 3–8)
 - Done when: r_min(b) and α(b) datasets meet targets; convergence and invariants plots committed; b_crit passes to 1e−10.
 
 M2 — Kerr Accuracy (Day 9–20)
-- Done when: Kerr grid matches GeoKerr within targets; invariants with Q meet thresholds; spherical photon orbit detection validated.
+- Done when: Kerr grid matches the independent calculations within targets; invariants with Q meet thresholds; spherical photon orbit detection validated.
 
 M3 — Rendering Research Features (Day 21–26)
 - Done when: disk multi‑hit with robust root‑finding; golden images with PSNR ≥ 60 dB; metadata present.
@@ -262,7 +262,7 @@ Stretch Goals
 - E. Teo, "Spherical photon orbits around a Kerr black hole," Gen. Rel. Grav. 52, 5 (2020).
 - Bardeen, Press, Teukolsky (1972), rotating black holes and LNRF/ZAMO frames.
 - Carter (1968), constant of motion and separability in Kerr.
-- GeoKerr (Dexter & Agol 2009): semi‑analytic Kerr geodesics; use as reference for Δφ and r_turning.
+- Dexter & Agol (2009), classification of radial orbits.
 - Gyoto, RAPTOR: ray‑tracing implementations for reference behavior and features.
 
 --------------------------------------------------------------------------------

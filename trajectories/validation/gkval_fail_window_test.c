@@ -1,0 +1,276 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "gkval_validator.h"
+#include "gkval_core.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+// Stub adapter accessors to satisfy linker when pulling in gkval_validator.o.
+int gkval_reference_get_grid_info(const gkval_solver_t* solver, double* lam0, double* dlam) {
+    (void)solver;
+    if (lam0) *lam0 = 0.0;
+    if (dlam) *dlam = 0.0;
+    return GKVAL_SUCCESS;
+}
+
+int gkval_reference_get_tp_indices(const gkval_solver_t* solver, int* tpmi, int* tpri) {
+    (void)solver;
+    if (tpmi) *tpmi = 0;
+    if (tpri) *tpri = 0;
+    return GKVAL_SUCCESS;
+}
+
+static int check_fail_window_contents(const double* reference_out, const double* cuda_out,
+                                      size_t n, size_t start_local) {
+    for (size_t i = 0; i < n; ++i) {
+        double expect_reference = 1000.0 + (double)(start_local + i);
+        double expect_cuda = 2000.0 + (double)(start_local + i);
+        if (reference_out[i] != expect_reference || cuda_out[i] != expect_cuda) {
+            fprintf(stderr, "Mismatch at i=%zu: got %.1f/%.1f, expected %.1f/%.1f\n",
+                    i, reference_out[i], cuda_out[i], expect_reference, expect_cuda);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int check_window(const char* run_dir) {
+    const uint64_t case_id = 1;
+    const gkval_field_t field = GKVAL_FIELD_PHI;
+    const uint64_t segment_start = 1024;
+    const uint64_t data_len = 1024;
+    const uint64_t fail_index_local = 100;
+
+    if (gkval_create_run_dir(run_dir) != GKVAL_SUCCESS) {
+        fprintf(stderr, "Failed to create run dir: %s\n", run_dir);
+        return 1;
+    }
+    if (gkval_create_fail_window_dir(run_dir) != GKVAL_SUCCESS) {
+        fprintf(stderr, "Failed to create fail window dir: %s\n", run_dir);
+        return 1;
+    }
+
+    gkval_session_t session;
+    memset(&session, 0, sizeof(session));
+    strncpy(session.run_dir, run_dir, sizeof(session.run_dir) - 1);
+
+    double* reference_data = (double*)malloc(data_len * sizeof(double));
+    double* cuda_data = (double*)malloc(data_len * sizeof(double));
+    if (!reference_data || !cuda_data) {
+        fprintf(stderr, "Allocation failed\n");
+        free(reference_data);
+        free(cuda_data);
+        return 1;
+    }
+
+    for (uint64_t i = 0; i < data_len; ++i) {
+        reference_data[i] = 1000.0 + (double)i;
+        cuda_data[i] = 2000.0 + (double)i;
+    }
+
+    if (gkval_create_fail_window(&session, case_id, field, segment_start, fail_index_local,
+                                 reference_data, cuda_data, data_len) != GKVAL_SUCCESS) {
+        fprintf(stderr, "gkval_create_fail_window failed\n");
+        free(reference_data);
+        free(cuda_data);
+        return 1;
+    }
+
+    uint64_t window_size = GKVAL_DEFAULT_WINDOW_SIZE;
+    uint64_t start_local = (fail_index_local >= window_size / 2)
+                           ? (fail_index_local - window_size / 2)
+                           : 0;
+    uint64_t end_local = start_local + window_size;
+    if (end_local > data_len) {
+        end_local = data_len;
+        start_local = (end_local >= window_size) ? (end_local - window_size) : 0;
+    }
+    uint64_t start_abs = segment_start + start_local;
+    uint64_t end_abs = segment_start + end_local;
+    size_t out_len = (size_t)(end_local - start_local);
+
+    double* reference_out = (double*)malloc(out_len * sizeof(double));
+    double* cuda_out = (double*)malloc(out_len * sizeof(double));
+    if (!reference_out || !cuda_out) {
+        fprintf(stderr, "Output allocation failed\n");
+        free(reference_data);
+        free(cuda_data);
+        free(reference_out);
+        free(cuda_out);
+        return 1;
+    }
+
+    if (gkval_load_fail_window(run_dir, case_id, field, start_abs, end_abs,
+                               reference_out, cuda_out) != GKVAL_SUCCESS) {
+        fprintf(stderr, "gkval_load_fail_window failed\n");
+        free(reference_data);
+        free(cuda_data);
+        free(reference_out);
+        free(cuda_out);
+        return 1;
+    }
+
+    if (check_fail_window_contents(reference_out, cuda_out, out_len, (size_t)start_local) != 0) {
+        free(reference_data);
+        free(cuda_data);
+        free(reference_out);
+        free(cuda_out);
+        return 1;
+    }
+
+    printf("PASS: fail window stored with global indices [%llu, %llu)\n",
+           (unsigned long long)start_abs, (unsigned long long)end_abs);
+
+    free(reference_data);
+    free(cuda_data);
+    free(reference_out);
+    free(cuda_out);
+    return 0;
+}
+
+static int start_case(gkval_solver_t* solver, const gkval_inputs_t* inputs) {
+    (void)solver;
+    (void)inputs;
+    return GKVAL_SUCCESS;
+}
+
+static int read_reference(gkval_solver_t* solver, gkval_field_t field,
+                          uint64_t start, uint64_t n, double* output) {
+    (void)solver;
+    (void)field;
+    for (uint64_t i = 0; i < n; ++i) output[i] = (double)(start + i) * 1e-4;
+    return GKVAL_SUCCESS;
+}
+
+static int read_different_sample(gkval_solver_t* solver, gkval_field_t field,
+                                 uint64_t start, uint64_t n, double* output) {
+    read_reference(solver, field, start, n, output);
+    if (field == GKVAL_FIELD_MU && start <= 1027 && start + n > 1027) {
+        output[1027 - start] = NAN;
+    }
+    return GKVAL_SUCCESS;
+}
+
+static void count_cleanup(gkval_solver_t* solver) {
+    ++*(int*)solver->ctx;
+}
+
+static int check_accounting(const char* run_dir) {
+    int reference_cleanups = 0, cuda_cleanups = 0;
+    gkval_solver_t reference = {
+        .ctx = &reference_cleanups, .init_case = start_case,
+        .read_field = read_reference, .cleanup_case = count_cleanup
+    };
+    gkval_solver_t cuda = {
+        .ctx = &cuda_cleanups, .init_case = start_case,
+        .read_field = read_different_sample, .cleanup_case = count_cleanup
+    };
+    gkval_session_t session;
+    if (gkval_init_session(&session, run_dir, &reference, &cuda) != GKVAL_SUCCESS) return 1;
+    session.manifest.grid.S = 1030;
+    session.manifest.num_fields = 2;
+    strcpy(session.manifest.run_id, "accounting");
+
+    // A mismatch in the second segment must reach the ledger exactly once.
+    // Then compare matching data in the same session.
+    const gkval_inputs_t inputs = {0};
+    gkval_case_result_t result;
+    int errors = 0;
+    // Simulate an interrupted run whose cursor points beyond the bad
+    // sample. A new validation must still compare every requested value.
+    session.cursor = (gkval_cursor_t){2, GKVAL_FIELD_MU, 1030};
+    for (uint64_t id = 2; id <= 3; ++id) {
+        if (id == 3) cuda.read_field = read_reference;
+        int status = gkval_validate_case(&session, id, &inputs, &result);
+        errors += status != GKVAL_SUCCESS;
+        errors += result.success != (id == 3);
+        if (id == 2) {
+            errors += result.failure_kind != GKVAL_SAMPLE_MISMATCH;
+            errors += result.first_fail_field != GKVAL_FIELD_MU || result.first_fail_index != 1027;
+            errors += result.invariants.nan_count != 1;
+            errors += !isnan(result.cuda_value) || result.reference_value != 1027 * 1e-4;
+            errors += session.processed_samples != 1030 + 1028;
+            errors += session.cursor.case_id != id || session.cursor.field != GKVAL_FIELD_MU;
+        }
+        errors += session.processed_cases != id - 1 || session.failed_cases != 1;
+        for (size_t i = 0; i < GKVAL_MAX_FIELDS; ++i) free(result.seg_leaves[i]);
+    }
+    errors += reference_cleanups != 2 || cuda_cleanups != 2;
+    errors += gkval_cleanup_session(&session) != GKVAL_SUCCESS;
+
+    char path[1024], line[2048];
+    snprintf(path, sizeof(path), "%s/ledger.ndjson", run_dir);
+    FILE* ledger = fopen(path, "r");
+    if (!ledger) return 1;
+    errors += !fgets(line, sizeof(line), ledger) || !strstr(line, "\"case_id\":2,") ||
+              !strstr(line, "\"success\":false") || !strstr(line, "\"first_fail_field\":\"mu\"") ||
+              !strstr(line, "\"first_fail_index\":1027");
+    errors += !fgets(line, sizeof(line), ledger) || !strstr(line, "\"case_id\":3,") ||
+              !strstr(line, "\"success\":true");
+    errors += fgets(line, sizeof(line), ledger) != NULL;
+    fclose(ledger);
+    if (errors) {
+        fprintf(stderr, "%d errors in case reporting and cleanup\n", errors);
+        return 1;
+    }
+    puts("PASS: counted, recorded and released both cases");
+    return 0;
+}
+
+static int check_numbers(void) {
+    const double tiny = nextafter(0.0, 1.0);
+    const gkval_tolerances_t exact = {0};
+    const gkval_tolerances_t two = {1e-12, 1e-12, 2};
+    if (gkval_ulp_distance(-tiny, 0.0) != 1 || gkval_ulp_distance(-tiny, tiny) != 2 ||
+        gkval_accept_sample(-0.0, 0.0, &exact) || !gkval_accept_sample(-0.0, 0.0, &two) ||
+        gkval_accept_sample(INFINITY, INFINITY, &two)) return 1;
+    unsigned char unaligned[9];
+    size_t length = 8;
+    const double value = 1.5;
+    double restored;
+    if (gkval_quantize_block(&value, 1, 0, unaligned + 1, &length) != GKVAL_SUCCESS) return 1;
+    memcpy(&restored, unaligned + 1, sizeof(restored));
+    if (restored != value) return 1;
+    uint64_t rounded;
+    if (gkval_quantize_double(1.5, 52, &rounded) != GKVAL_SUCCESS) return 1;
+    memcpy(&restored, &rounded, sizeof(restored));
+    return restored != 2.0;
+}
+
+static int check_manifest(const char* run_dir) {
+    const gkval_manifest_t requested = {
+        .run_id = "type",
+        .grid = {"uniform_affine", 4096, 110.0/4095.0},
+        .tolerances = {1e-12, 1e-12, 2}, .quant_lsb = 8,
+        .fields = {"u", "mu", "t", "phi", "affine"}, .num_fields = 5,
+    };
+    gkval_manifest_t stored;
+    if (gkval_save_manifest(run_dir, &requested) != GKVAL_SUCCESS ||
+        gkval_load_manifest(run_dir, &stored) != GKVAL_SUCCESS ||
+        strcmp(stored.grid.type, requested.grid.type) || stored.grid.S != 4096 ||
+        stored.grid.delta != requested.grid.delta || stored.tolerances.max_ulps != 2 ||
+        stored.num_fields != 5 || strcmp(stored.fields[4], "affine")) return 1;
+    if (gkval_json_to_manifest("{}", &stored) == GKVAL_SUCCESS) return 1;
+    char buf[2048];
+    if (gkval_manifest_to_json(&requested, buf, sizeof(buf)) != GKVAL_SUCCESS) return 1;
+    char* size = strstr(buf, "4096");
+    if (!size) return 1;
+    *size = '-';
+    if (gkval_json_to_manifest(buf, &stored) == GKVAL_SUCCESS) return 1;
+    puts("PASS: grid spacing and invalid manifest handling");
+    return 0;
+}
+
+int main(void) {
+    char run_dir[] = "build/gkval-test-XXXXXX";
+    if (!mkdtemp(run_dir)) {
+        perror("Creating test directory");
+        return 1;
+    }
+    if (check_numbers() != 0 || check_manifest(run_dir) != 0) return 1;
+    if (check_window(run_dir) != 0) return 1;
+    return check_accounting(run_dir);
+}

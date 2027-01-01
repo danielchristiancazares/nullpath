@@ -1,6 +1,6 @@
 # NullPath
 
-NullPath is a CUDA C++17 port of [GeoKerr’s method](#geokerr-and-grtrans) for tracing photons around spinning black holes. Compute trajectories on an NVIDIA GPU, render a thin accretion disk or measure gravitational bending. The solver, renderer and tests run without GeoKerr or a Fortran compiler.
+NullPath traces photons around spinning black holes in CUDA C++17. Compute trajectories on an NVIDIA GPU, render a thin accretion disk or measure gravitational bending. The [trajectory solver](trajectories/README.md) and [renderer](docs/ARCHITECTURE.md) solve the Kerr equations independently. The tests use FLINT, quadrature and Hamilton’s equations to check their answers.
 
 [Quickstart](#quickstart) · [Photon trajectories](#trace-a-photon) · [Colab](#run-on-colab) · [Camera and disk](#camera-and-disk) · [Video](#frame-sequences) · [Tests](#test-the-physics) · [Solvers](#explore-the-solvers)
 
@@ -10,7 +10,7 @@ NullPath is a CUDA C++17 port of [GeoKerr’s method](#geokerr-and-grtrans) for 
 
 ## Quickstart
 
-Install the NVIDIA driver, the [CUDA Toolkit](https://developer.nvidia.com/cuda/toolkit) with `nvcc`, GNU Make and a compatible C++17 compiler.
+Install the NVIDIA driver, the [CUDA Toolkit](https://developer.nvidia.com/cuda/toolkit) with `nvcc`, GNU Make and a compatible C++17 compiler. NullPath builds, runs, tests and regenerates reference data without GeoKerr or a Fortran compiler.
 
 - On [Linux](https://docs.nvidia.com/cuda/cuda-installation-guide-linux/index.html), use GCC.
 - On [Windows](https://docs.nvidia.com/cuda/cuda-installation-guide-microsoft-windows/index.html), open a Visual Studio Developer PowerShell with `cl.exe`, `make` and PowerShell 7 (`pwsh`) on the path.
@@ -43,7 +43,7 @@ The preview shows a smaller copy of this image. The quickstart uses four samples
 
 ## Trace a photon
 
-Build the [CUDA trajectory solver](geokerr_port/README.md) from the repository root. Set `SM=80` for an A100 or `SM=89` for an L4.
+Build the [CUDA trajectory solver](trajectories/README.md) from the repository root. Set `SM=80` for an A100 or `SM=89` for an L4.
 
 ```sh
 make SM=80 trajectories
@@ -54,7 +54,7 @@ echo "0.01 0.1 -0.8 0.5 2 36 90 10 3" | ./bin/trajectories --affine
 
 The first example follows one photon from 100 M to 10 M **after** its closest approach. Change `return` to `direct` for its first visit to 10 M. The second finds its first equatorial crossing at about 6.90 M. The third samples the same trajectory at affine parameters 90, 100 and 110.
 
-These commands use inverse radius in units of M and μ = cos θ. The renderer takes camera distances in Schwarzschild radii and angles in degrees. The [input and output guide](geokerr_port/README.md#input-and-output) explains the constants, signs, turn counts and orbit codes.
+These commands use inverse radius in units of M and μ = cos θ. The renderer takes camera distances in Schwarzschild radii and angles in degrees. The [input and output guide](trajectories/README.md#input-and-output) explains the constants, signs, turn counts and orbit codes.
 
 ## Run on Colab
 
@@ -132,7 +132,7 @@ When `--frames` exceeds its default of one, `--outpat` replaces `--out`. The def
 Set `SM` for your GPU. The example targets an A100. The first command runs on the CPU after compilation with `nvcc`. The others use the GPU. The last one also needs Python 3.
 
 ```sh
-make SM=80 run-derivs run-capture run-sky run-geokerr
+make SM=80 run-derivs run-capture run-sky run-camera-grid
 make SM=80 run-trajectories
 make SM=80 quick-test run-exact run-picture run-cli
 ```
@@ -140,15 +140,25 @@ make SM=80 quick-test run-exact run-picture run-cli
 | Target | What it checks |
 | --- | --- |
 | `run-derivs`, `run-capture`, `run-sky` | Metric derivatives, horizon areas, photon capture near the shadow and sky directions against independent calculations. |
-| `run-geokerr` | Compare the renderer with [384 independent calculations](geokerr_port/validation/test_data/make_geodesic_inputs.py) using FLINT. Expect 96 captures and `0 wrong`. |
-| `run-trajectories` | Check CUDA elliptic integrals, all eight radial cases, both visits to a radius, latitude crossings, affine samples and sky coordinates. |
+| `run-camera-grid` | Compare the renderer with [384 independent calculations](trajectories/validation/test_data/make_geodesic_inputs.py) using FLINT. Expect 96 captures and `0 wrong`. |
+| `run-trajectories` | Check CUDA elliptic integrals, all eight radial cases, both visits to a radius, latitude crossings, affine samples, sky coordinates and 291 endpoints from independent quadrature. |
 | `quick-test`, `run-exact` | Schwarzschild radii, capture, deflection, weak bending and [first arrivals](#measure-first-arrivals). Set `BH_NUM_RAYS` to change the sample count for `quick-test`. |
 | `run-picture` | Rendered pixels, including [18 cases near the shadow and disk edges](tools/make_kerr_pixels.py). The test runs with double and single precision for captured rays and again with CUDA fast math. |
 | `run-cli` | Arguments, frame names, partial tiles, sample counts and diagnostics. It rebuilds the renderer with CUDA fast math. |
 
-`make test` only builds the Schwarzschild sanity test. `make render-fast` enables CUDA fast math at compile time, independently of `--mode fast`. After `run-cli`, rebuild with `make SM=80 render` on an A100 to restore standard math.
+`make SM=80 test` only builds the Schwarzschild sanity test. `make SM=80 render-fast` enables CUDA fast math at compile time, independently of `--mode fast`. After `run-cli`, rebuild with `make SM=80 render` on an A100 to restore standard math.
 
-The picture tests use the supplied colors. To regenerate them, install `python-flint` and run `python tools/make_kerr_pixels.py`.
+### Check trajectories independently
+
+On Linux, the [validation tools](trajectories/validation/README.md) integrate Hamilton’s equations independently of the CUDA solver. Run these commands from the repository root.
+
+| Command | What it checks | Requirements |
+| --- | --- | --- |
+| `make -C trajectories/validation SM=80 test-validator native` | Test the grids, reports and Hamiltonian solver on the CPU. | GNU Make, GCC and glibc with `_Float128` support |
+| `make -C trajectories/validation SM=80 test` | Compare CUDA with the CPU solver at 4,096 affine times through a radial turn. | The same tools plus CUDA and a GPU |
+| `make -C trajectories SM=80 accuracy` | Compare 56 rays at fixed radius and fixed affine time using increasing precision. | CUDA, a GPU, Python 3.10 or newer and `mpmath` |
+
+Ordinary tests read the supplied reference values. To regenerate the camera and elliptic integral tables, install `python-flint` and run `make -C trajectories SM=80 reference-data`. To regenerate the expected pixel colors, run `python tools/make_kerr_pixels.py`. Both commands overwrite the corresponding test data.
 
 ### Read the diagnostics
 
@@ -160,9 +170,11 @@ The picture tests use the supplied colors. To regenerate them, install `python-f
 
 ## Explore the solvers
 
-The **[CUDA trajectory solver](geokerr_port/cuda/nullpath.h)** returns Mino time, latitude, unwrapped azimuth, coordinate time, affine distance and turn counts. The [accuracy study](geokerr_port/validation/README.md#independent-accuracy-study) compares 56 rays with independent solutions of Hamilton’s equations at fixed radius and at fixed affine time.
+The **[CUDA trajectory solver](trajectories/cuda/nullpath.h)** returns Mino time, latitude, unwrapped azimuth, coordinate time, affine distance and turn counts. The [accuracy study](trajectories/validation/README.md#independent-accuracy-study) compares 56 rays with independent solutions of Hamilton’s equations at fixed radius and at fixed affine time.
 
-Run `make -C geokerr_port SM=80 benchmark` on an A100 to measure the CUDA kernels and complete host calls. The [numerical guide](docs/KERR_ENDPOINTS.md) explains the equations and compares timings and errors.
+Use `nullpath_trace` to reach a radius, `nullpath_cross` to reach a latitude and `nullpath_sample_affine` to sample one path. On Linux, `make -C trajectories SM=80 build/libnullpath.so` builds the shared library.
+
+Run `make -C trajectories SM=80 benchmark` on an A100 to measure the CUDA kernels and complete host calls. The [numerical guide](docs/KERR_ENDPOINTS.md) explains the equations and compares timings and errors.
 
 The **[Kerr renderer](render.cu)** uses the [Kerr equations](include/bh_kerr.h) even at zero spin. The [architecture guide](docs/ARCHITECTURE.md#integrator-design) explains how it finds the closest approach, disk crossings and sky direction.
 
@@ -185,16 +197,12 @@ make SM=80 app
 
 ## References
 
-### GeoKerr and grtrans
+### Prior work and historical comparisons
 
-NullPath implements the method of Dexter and Agol (2009) in CUDA. Earlier comparisons used [Jason Dexter’s GeoKerr wrapper in grtrans](https://github.com/jadexter/grtrans/blob/master/geokerr_wrapper.f). The current tests use independent calculations with FLINT and Hamilton’s equations. The renderer uses a separate solver for camera rays.
-
-For [GeoKerr](https://faculty.washington.edu/agol/geokerr/index.html), cite Dexter and Agol (2009). For [grtrans](https://github.com/jadexter/grtrans), [Dexter asks that you cite both papers](https://github.com/jadexter/grtrans/blob/master/README).
+The eight radial orbit codes follow Table 1 of Dexter and Agol (2009). Earlier versions used GeoKerr via grtrans for comparison. The [numerical guide](docs/KERR_ENDPOINTS.md) describes NullPath’s current algorithms, accuracy and performance.
 
 - **GeoKerr.** J. Dexter and E. Agol (2009). [A Fast New Public Code for Computing Photon Orbits in a Kerr Spacetime](https://doi.org/10.1088/0004-637X/696/2/1616). *The Astrophysical Journal* **696**, 1616–1629. [arXiv:0903.0620](https://arxiv.org/abs/0903.0620).
 - **grtrans.** J. Dexter (2016). [A public code for general relativistic, polarised radiative transfer around spinning black holes](https://doi.org/10.1093/mnras/stw1526). *Monthly Notices of the Royal Astronomical Society* **462**, 115–136. [arXiv:1602.03184](https://arxiv.org/abs/1602.03184).
-
-The original Fortran source credits several routines, including `ZROOTS` and `RF`, to W. H. Press, S. A. Teukolsky, W. T. Vetterling and B. P. Flannery (1992), [*Numerical Recipes in FORTRAN: The Art of Scientific Computing*](https://assets.cambridge.org/97805214/30647/frontmatter/9780521430647_frontmatter.pdf), 2nd ed., Cambridge University Press.
 
 <details>
 <summary>MIT license notice from the grtrans repository</summary>

@@ -31,7 +31,7 @@ TEST_DERIVS := $(BIN)/bh_kerr_derivs
 TEST_EXACT := $(BIN)/schwarzschild_exact_test
 TEST_CAPTURE := $(BIN)/bh_kerr_capture
 TEST_SKY := $(BIN)/bh_kerr_sky
-TEST_GEOKERR := $(BIN)/bh_kerr_geokerr
+TEST_CAMERA_GRID := $(BIN)/bh_kerr_camera_grid
 TEST_PICTURE := $(BIN)/render_test
 TEST_PICTURE32 := $(BIN)/render_test32
 TEST_PICTURE_FAST := $(BIN)/render_test_fast
@@ -43,7 +43,7 @@ TEST_DERIVS_EXE := $(TEST_DERIVS)$(EXEEXT)
 TEST_EXACT_EXE := $(TEST_EXACT)$(EXEEXT)
 TEST_CAPTURE_EXE := $(TEST_CAPTURE)$(EXEEXT)
 TEST_SKY_EXE := $(TEST_SKY)$(EXEEXT)
-TEST_GEOKERR_EXE := $(TEST_GEOKERR)$(EXEEXT)
+TEST_CAMERA_GRID_EXE := $(TEST_CAMERA_GRID)$(EXEEXT)
 TEST_PICTURE_EXE := $(TEST_PICTURE)$(EXEEXT)
 TEST_PICTURE32_EXE := $(TEST_PICTURE32)$(EXEEXT)
 TEST_PICTURE_FAST_EXE := $(TEST_PICTURE_FAST)$(EXEEXT)
@@ -55,10 +55,10 @@ all: app test trajectories
 
 .PHONY: trajectories run-trajectories
 trajectories: $(BIN)
-	$(MAKE) -C geokerr_port SM=$(SM) TRAJECTORIES=../$(BIN)/trajectories$(EXEEXT) trajectories
+	$(MAKE) -C trajectories SM=$(SM) TRAJECTORIES=../$(BIN)/trajectories$(EXEEXT) trajectories
 
 run-trajectories:
-	$(MAKE) -C geokerr_port SM=$(SM) test
+	$(MAKE) -C trajectories SM=$(SM) test
 
 $(BIN):
 ifeq ($(OS),Windows_NT)
@@ -141,15 +141,15 @@ else
 endif
 
 # Shadow and sky against independent ball arithmetic (host only)
-.PHONY: test-geokerr run-geokerr
-test-geokerr: $(BIN)
-	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude tests/test_geokerr.cu -o $(TEST_GEOKERR)
+.PHONY: test-camera-grid run-camera-grid
+test-camera-grid: $(BIN)
+	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude tests/test_kerr_camera_grid.cu -o $(TEST_CAMERA_GRID)
 
-run-geokerr: test-geokerr
+run-camera-grid: test-camera-grid
 ifeq ($(OS),Windows_NT)
-	@pwsh -NoProfile -Command "& '$(TEST_GEOKERR_EXE)'"
+	@pwsh -NoProfile -Command "& '$(TEST_CAMERA_GRID_EXE)'"
 else
-	./$(TEST_GEOKERR_EXE)
+	./$(TEST_CAMERA_GRID_EXE)
 endif
 
 # Rendered pictures against what an upright camera must see, with rays in FP64 and in FP32

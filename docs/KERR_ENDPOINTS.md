@@ -1,6 +1,6 @@
 # Computing Kerr photon trajectories
 
-[NullPath](../geokerr_port/README.md) solves three problems. A radius may have two visits, a latitude can have many encounters, and an affine grid can cross both radial and polar turns. All three use $M=E=1$, inverse radius $u=1/r$ and $\mu=\cos\theta$. Define
+[NullPath](../trajectories/README.md) solves three problems. A radius may have two visits, a latitude can have many encounters, and an affine grid can cross both radial and polar turns. All three use $M=E=1$, inverse radius $u=1/r$ and $\mu=\cos\theta$. Define
 
 $$
 c=a^2-L^2-Q,\qquad d=2[Q+(L-a)^2],\qquad e=-a^2 Q.
@@ -16,7 +16,7 @@ $$
 
 ## Prescribed radius
 
-The [endpoint solver](../geokerr_port/cuda/geokerr_complete.cu) finds the exterior minimum $b$ of $U$ from the quadratic factor of $U'$. A negative minimum separates the two allowed radial regions. The solver brackets the simple zero $v$ on the launch side of $b$ and refines it with Halley and Newton steps. A double zero has its own orbit code.
+The [endpoint solver](../trajectories/cuda/endpoints.cu) finds the exterior minimum $b$ of $U$ from the quadratic factor of $U'$. A negative minimum separates the two allowed radial regions. The solver brackets the simple zero $v$ on the launch side of $b$ and refines it with Halley and Newton steps. A double zero has its own orbit code.
 
 Near a spherical photon orbit, rounding the coefficients first can change the sign of $U(b)$. Here the solver evaluates the polynomial from the original inputs with a leading double and a residual carried in two more doubles. If $b=b_h+b_l$, stationarity gives
 
@@ -64,7 +64,21 @@ The fused multiply and add for $r^2-1$ retains the rounding error. Keeping $\rho
 
 On a return, integrate the common interval from the turn to the nearer endpoint once and double it. Add the interval between the endpoints once. A direct ray only needs the latter. The solver uses the same nodes for Mino time, frame dragging, coordinate time and affine distance.
 
-Logarithmic panels start at the far endpoint with width at most 1.5 and double toward the minimum, where the rates change more slowly. A 29 point Gauss–Kronrod rule includes the 14 Gauss nodes. Both rules integrate the midpoint value as a constant and sum the deviations from it. The solver bisects a panel when any coordinate fails the embedded error test. The tolerance on the two weighted sums is $5\times10^{-14}\max(1,|I_{29}|)$.
+A final quadratic change of variable redistributes the nodes on each leg $[t_0,t_1]$ without moving its endpoints,
+
+$$
+y=t+\eta(t-t_0)(t_1-t),\qquad \frac{dy}{dt}=1+\eta(t_1+t_0-2t).
+$$
+
+For an outer turn with $x=y^2$, set $\eta=1/(3\sqrt v)$. This places more nodes at the far end, where the remaining radical varies fastest. The Jacobian stays between $2/3$ and $4/3$. On a regular direct leg in $u$, set $\eta=-(t_1-t_0)/2$ to put more nodes near the smaller $u$. Inner turns and logarithmic intervals use $\eta=0$. In all cases the constant part of the Mino rate integrates to the same value as before the change of variable. The same reciprocal root $r$ gives the radial speed $W=\sqrt{U_{\rm model}}\,(r+\rho r)$.
+
+Logarithmic panels start at the far endpoint with width at most 1.25 and grow by a factor of 2.5 toward the minimum. A 21 point Kronrod rule includes the 10 Gauss nodes. Both rules integrate the midpoint value as a constant and sum the deviations from it. With $I_n$ the weighted sum on $[-1,1]$, the solver bisects the panel if any coordinate has
+
+$$
+|I_{21}-I_{10}|>4\times10^{-12}\max(1,|I_{21}|).
+$$
+
+The difference estimates the error of the coarser rule. The solver keeps the 21 point result. [Independent tests](#accuracy) measure the error of the final coordinates.
 
 For the horizon terms, write $D=(1-u)^2-(1-a^2)u^2$, $H=1+a(a-L)u^2$, $W=\sqrt{U}$ and $K=d/2$. From $H^2-W^2=Ku^2D$,
 
@@ -103,7 +117,30 @@ $$
        -(1-\beta^2)[\sin\chi\cos\chi\,g^{j-1}]_{\rm start}^{\rm end}.
 $$
 
-The recurrence starts with $I_0=\Delta\chi$. The weight of $I_j$ in the time integral is $\binom{2j}{j}(k/4)^j$. The recurrence stops when this weight falls below $2\times10^{-18}$ or after 48 terms. For larger $k$ the solver integrates the same smooth rates by quadrature. Given Mino time, Halley steps solve for the phase advance, retaining the low part of the angle.
+The recurrence starts with $I_0=\Delta\chi$. The weight of $I_j$ in the time integral is $\binom{2j}{j}(k/4)^j$. The recurrence stops when this weight falls below $2\times10^{-18}$ or after 48 terms. For larger $k$ the solver integrates the same smooth rates by quadrature.
+
+### Recover the phase from elapsed time
+
+Write $s=S\tau$, $A=1-k(1+\beta^2)/2$ and $D=k(1-\beta^2)$. Then $v=d\chi/ds$ satisfies $v^2=A+(D/2)\cos(2\chi)$. For $k\le3/8$ the first estimate advances by $s\sqrt A$. For $k<0.1$, integrating the first oscillating term in $1/v$ gives an additional phase advance
+
+$$
+\delta=\frac{D}{8A}\big[\sin(2\chi_1)-\sin(2\chi_0)\big],
+\qquad \chi_1=\chi_0+s\sqrt A.
+$$
+
+The solver evaluates the sine difference as $2\cos(\chi_1+\chi_0)\sin(\chi_1-\chi_0)$ and applies this correction when $|\delta|\le0.01$. For $k>3/8$ it estimates the first step from the phase speed at launch.
+
+The integral over the proposed arc gives the remaining scaled time $\epsilon$. If $|\epsilon|>0.0006\min(1,s)$, the solver refines the phase with Halley’s method. Otherwise it completes the short arc using $d^2v/ds^2=2v(A-v^2)$. Let $z$ denote scaled time measured from the proposed endpoint, with $\chi,v$ evaluated there. Then
+
+$$
+v(z)=v+D\,b(z)+O(z^4),\quad
+b(z)=a_1z-\tfrac12 v\cos(2\chi)z^2+
+      \tfrac13(A-3v^2)a_1z^3,\quad a_1=-\sin\chi\cos\chi.
+$$
+
+Integrating the cubic terms of $v(z)$, $\mu^2(z)$ and $k/(1+v(z))$ together corrects the phase, latitude integral and smooth azimuth term through order $\epsilon^4$. This avoids evaluating the entire arc again. Keeping the factor $D$ separate avoids division by a vanishing modulation at zero spin.
+
+### Locate the requested encounter
 
 For a prescribed latitude the phase comes first. The solver orders both possible encounters, excludes the launch event and counts a tangency once. On a short monotone arc it uses $\tan(\Delta\chi/2)=(\cos\chi_0-\cos\chi_1)/(\sin\chi_0+\sin\chi_1)$, forming the numerator from the supplied latitudes. This distinguishes a tiny positive advance from a full period.
 
@@ -111,7 +148,7 @@ On a radial orbit with a turn, $X=A/x$ obeys $X'^2=X^3+BX^2+ACX+A^2e$. The solve
 
 ## Prescribed affine time
 
-The [affine sampler](../geokerr_port/cuda/geokerr_affine.cuh) advances both signed velocities through turns. It applies the [Biermann–Weierstrass formula, equation 28 of Cieślik, Hackmann and Mach (2023)](https://arxiv.org/pdf/2305.07771#page=6) locally. For either quartic $x'^2=f(x)$, let $s$ be the Mino step and define
+The [affine sampler](../trajectories/cuda/affine.cuh) advances both signed velocities through turns. It applies the [Biermann–Weierstrass formula, equation 28 of Cieślik, Hackmann and Mach (2023)](https://arxiv.org/pdf/2305.07771#page=6) locally. For either quartic $x'^2=f(x)$, let $s$ be the Mino step and define
 
 $$
 W=s^2\wp(s),\quad P=-s^3\wp'(s)/2,\quad
@@ -126,7 +163,42 @@ $$
 
 Both scaled elliptic functions approach one at $s=0$. The solver evaluates their series through $s^{20}$ using $\wp''=6\wp^2-g_2/2$. For $f(x)=q+cx^2+dx^3+ex^4$ the invariants are $g_2=qe+c^2/12$ and $g_3=cqe/6-c^3/216-qd^2/16$. Differentiating the secant formula gives the signed final velocity. Near a spherical orbit, the solver corrects the incoming speed from the compensated radial potential before small velocity errors can grow.
 
-Four neighboring CUDA threads work on one sample. Each evaluates three nodes of a 12 point Gauss–Legendre rule for $\lambda$, $t-\lambda$ and $\phi$. They sum in the same order and take the same next step. Newton's correction to Mino time is the remaining affine interval divided by $u^{-2}+a^2\mu^2$. The solver limits each step by the phase speed and the distances to infinity, the horizon and the axis. For rays confined near the axis, $\sqrt{Q+L^2+a^2}$ bounds the polar speed $|d\theta/d\tau|$. It can be very small even when the spin is large. It allows a signed final correction. Near the axis it recovers the small denominator in the azimuth from
+### Choose the step and the quadrature nodes together
+
+During an inward step the photon recedes from infinity while it approaches the horizon. A symmetric limit on the step treats both distances as if they were shrinking. Instead, the sampler estimates the two rates separately. Write $v=u'$, $g=u_+-u$ for the gap to the outer horizon in inverse radius, and
+
+$$
+\alpha_\infty=\frac{|v|}{u},\qquad
+\alpha_H=\frac{\sqrt{v^2+|U'(u)|g/2}}{g},\qquad
+\Omega=\max\left(\sqrt{1+|c|+2a^2},\sqrt{\frac{Q+L^2+a^2}{1-\mu^2}}\right).
+$$
+
+The term in $U'$ accounts for radial acceleration near a turn. For $L=0$ the azimuth has no axial pole and the sampler drops the second term in $\Omega$. For $v>0$ take $A=\max(\Omega,\alpha_\infty)$ for the receding pole and $B=\max(\Omega,\alpha_H)$ for the approaching pole. For $v\le0$ exchange $\alpha_\infty$ and $\alpha_H$.
+
+Model the two distances over a Mino step $h$ by the factors $1+As$ and $1-Bs$. Map a quadrature node $t\in[0,1]$ to
+
+$$
+s=\frac{ht}{q+(1-q)t},\qquad
+\frac{ds}{dt}=\frac{hq}{[q+(1-q)t]^2}.
+$$
+
+After clearing the common denominator, the ratios of the larger to smaller endpoint values are $(1+hA)/q$ and $q/(1-hB)$. The sampler chooses a ratio limit of $4/3$ for the 16 point rule. Equating the ratios and solving for the largest step gives
+
+$$
+q=\sqrt{(1+hA)(1-hB)},\qquad h_{\max}=\frac{7}{9A+16B}.
+$$
+
+This concentrates nodes where the rates change quickly. The limit applies to the two linear models. The solver evaluates the full Kerr rates at every node. When $A=B$ or the correction goes backward, it keeps the step limit and uses the ordinary nodes with $q=1$.
+
+To predict $h$ from the remaining affine distance $\Delta\lambda$, approximate $u(s)$ by $u+vs$ and hold $1+a^2u^2\mu^2$ fixed in $u^2\lambda'$. The integral can then be inverted,
+
+$$
+h_0=\frac{\Delta\lambda\,u^2}{1+a^2u^2\mu^2-\Delta\lambda\,uv}.
+$$
+
+If the denominator is nonpositive or $|h_0|>h_{\max}$, take $h=\operatorname{sign}(\Delta\lambda)\,h_{\max}$. Eight neighboring CUDA threads share a sample. Each evaluates two nodes of a 16 point Gauss–Legendre rule, including the Jacobian and the full rates for $\lambda$, $t-\lambda$ and $\phi$. All eight sum in the same order. The solver subtracts the integrated affine interval and repeats with the signed remainder until it reaches the requested time.
+
+Near the axis the solver recovers the small denominator in the azimuth from
 
 $$
 1-\mu^2=\frac{\mu'^2+L^2}{Q+L^2+a^2\mu^2}.
@@ -139,53 +211,53 @@ The solver carries rounding residuals in a second double for the state, the lead
 Run the commands from the repository root. The last two require Linux. The independent study uses Python 3.10 or later and mpmath.
 
 ```sh
-make -C geokerr_port SM=80 test
-make -C geokerr_port SM=80 benchmark
-make -C geokerr_port/validation SM=80 test native
-make -C geokerr_port SM=80 accuracy
+make -C trajectories SM=80 test
+make -C trajectories SM=80 benchmark
+make -C trajectories/validation SM=80 test native
+make -C trajectories SM=80 accuracy
 ```
 
-The [benchmark](../geokerr_port/tests/benchmark.cu) uses CUDA events for the kernel with arrays already on the GPU. A host clock measures the public API including allocation, transfers, synchronization and cleanup. Each invocation warms up three times and prints the median of eleven measurements.
+The [benchmark](../trajectories/tests/benchmark.cu) uses CUDA events for the kernel with arrays already on the GPU. A host clock measures the public API including allocation, transfers, synchronization and cleanup. Each invocation warms up three times and prints the median of eleven measurements.
 
-The comparison used the previous NullPath solver and the current solver on one Colab NVIDIA A100 SXM4 40 GB with CUDA 13.0.88, `-O3 -arch=sm_80 -std=c++17` and `--fmad=false` for the trajectory code. Both used 128 threads per block for radius and latitude. The previous affine sampler used one thread per sample and 256 threads per block. The current sampler uses four threads per sample and 128 threads per block. Each entry below is the median of five invocations with alternating order. All timed requests completed.
+We compared the previous NullPath solver with the method above on the same Colab NVIDIA A100 SXM4 80 GB with CUDA 13.0.88. Both used `-O3 -arch=sm_80 -std=c++17 --fmad=false` and 128 threads per block. The previous sampler used a symmetric step limit, a linear prediction and 12 Gauss nodes across four threads per sample. The new sampler uses 16 nodes across eight threads. For radius and latitude, the previous solver used 14 and 29 nodes with an embedded tolerance of $5\times10^{-14}$. The new solver uses 10 and 21 nodes with the subdivision test described above. The host functions now allocate one block of memory per call and wait for the result when copying it to the host.
 
-| Query | Count | Previous kernel (ms) | Current kernel (ms) | Kernel speedup | Previous API (ms) | Current API (ms) | API speedup |
+The table gives the median of ten invocations per version. We alternated which version ran first in each pair. Every request completed. Every batch ran faster in all ten pairs, both in the kernel and for the full host call.
+
+| Query | Count | Previous kernel (ms) | Current kernel (ms) | Kernel speedup | Previous call (ms) | Current call (ms) | Call speedup |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Return | 32,768 | 0.160992 | 0.115616 | 1.39× | 1.408487 | 1.385539 | 1.02× |
-| Plunge | 32,768 | 0.132384 | 0.098528 | 1.34× | 1.390205 | 1.344697 | 1.03× |
-| Near capture | 32,768 | 0.939872 | 0.545952 | 1.72× | 2.162991 | 1.792693 | 1.21× |
-| Infinity to infinity | 32,768 | 0.173824 | 0.074016 | 2.35× | 1.392033 | 1.319200 | 1.06× |
-| Latitude | 32,768 | 0.451712 | 0.152768 | 2.96× | 1.792570 | 1.454837 | 1.23× |
-| Mixed | 32,768 | 0.289728 | 0.233408 | 1.24× | 1.537868 | 1.481767 | 1.04× |
-| Affine grid | 4,096 | 112.841057 | 2.037344 | 55.39× | 113.046692 | 2.158790 | 52.37× |
+| Return | 32,768 | 0.11507 | 0.09803 | 1.17× | 1.35763 | 1.24326 | 1.09× |
+| Plunge | 32,768 | 0.09850 | 0.08725 | 1.13× | 1.32288 | 1.23963 | 1.07× |
+| Near capture | 32,768 | 0.54450 | 0.48810 | 1.12× | 1.77933 | 1.64687 | 1.08× |
+| Infinity to infinity | 32,768 | 0.07405 | 0.06355 | 1.17× | 1.31056 | 1.21815 | 1.08× |
+| Latitude | 32,768 | 0.15250 | 0.12974 | 1.18× | 1.44292 | 1.35321 | 1.07× |
+| Mixed | 32,768 | 0.23184 | 0.21859 | 1.06× | 1.46879 | 1.37474 | 1.07× |
+| Affine grid | 4,096 | 2.03754 | 0.69926 | 2.91× | 2.15913 | 0.81014 | 2.67× |
 
-The return and plunge batches sweep spin from $-0.98$ to $0.98$ using the [accuracy study](../geokerr_port/validation/accuracy.py) parameters. The infinity batch uses the return constants. Near capture, $a=0.9$, $L=-1.8$ and $Q=27\pm 10^{-3-9x}$ for $x=(i+0.5)/32768$, alternating plunges and returns. The latitude batch alternates the first and second equatorial encounters of the [example photon](../geokerr_port/README.md#prescribe-a-latitude) with spin from 0.45 to 0.55. The mixed batch interleaves all eight radial classes in every warp. The affine grid samples the example photon from $\lambda=0$ through $110$.
+The return and plunge batches sweep spin from $-0.98$ to $0.98$ using the [accuracy study](../trajectories/validation/accuracy.py) parameters. The infinity batch uses the return constants. Near capture, $a=0.9$, $L=-1.8$ and $Q=27\pm 10^{-3-9x}$ for $x=(i+0.5)/32768$, alternating plunges and returns. The latitude batch alternates the first and second equatorial encounters of the [example photon](../trajectories/README.md#prescribe-a-latitude) with spin from 0.45 to 0.55. The mixed batch interleaves all eight radial classes in every warp. The affine grid samples the example photon from $\lambda=0$ through $110$.
 
 ### Accuracy
 
-The [independent Hamiltonian study](../geokerr_port/validation/README.md#independent-accuracy-study) uses the same binary64 inputs for each calculation. At a fixed radius it divides each absolute error by the larger of one and the absolute reference value. At a fixed affine time it counts units in the last place (ULPs). Rounding the time of a radius crossing changes the event, so the study uses a separate reference for each comparison.
+The [independent Hamiltonian study](../trajectories/validation/README.md#independent-accuracy-study) uses the same binary64 inputs for each calculation. At a fixed radius it divides each absolute error by the larger of one and the absolute reference value. At a fixed affine time it counts units in the last place (ULPs). Rounding the time of a radius crossing changes the event, so the study uses a separate reference for each comparison.
 
-| Hamiltonian comparison | Previous | Current |
-| --- | ---: | ---: |
-| Mean scaled error, 224 coordinates at prescribed radii | 1.21 × 10⁻¹⁶ | 5.60 × 10⁻¹⁷ |
-| Largest scaled error, same 224 coordinates | 8.88 × 10⁻¹⁶ | 3.04 × 10⁻¹⁶ |
-| Exact matches at 893 prescribed affine times | 3,572 of 3,572 | 3,572 of 3,572 |
+| Hamiltonian comparison | Result |
+| --- | ---: |
+| Mean scaled error, 224 coordinates at prescribed radii | 5.54 × 10⁻¹⁷ |
+| Largest scaled error, same 224 coordinates | 3.04 × 10⁻¹⁶ |
+| Exact matches at 893 prescribed affine times | 3,572 of 3,572 |
 
-For an additional check, [291 rays with independent answers](../geokerr_port/validation/test_data/endpoint_quadrature.csv) cover the axis and the capture boundary. Gaussian quadrature in $u$ or $\sqrt{|u-v|}$ supplied the radial integrals. Jacobi functions and elliptic integrals supplied the polar coordinates. The two builds received identical binary64 rays. Every endpoint was reachable. The counts include only solutions on the requested branch with all coordinates.
+The CUDA tests also check [291 independent endpoints](../trajectories/validation/test_data/endpoint_quadrature.csv) at prescribed radii. Gaussian quadrature in $u$ or $\sqrt{|u-v|}$ supplied the radial integrals. Jacobi functions and elliptic integrals supplied the polar coordinates. The tests require the correct radial branch and check Mino time, $\mu$, unwrapped $\phi$, coordinate time and affine distance. The largest scaled error was $7.33\times10^{-15}$ against a limit of $3\times10^{-14}$.
 
-| Additional rays at fixed radii | Previous complete | Current complete |
-| --- | ---: | ---: |
-| 64 spins, $L=-2a$ and $Q$ on both sides of 27 | 128/128 | 128/128 |
-| Small $L$ or $Q$ near zero | 7/28 | 28/28 |
-| Rays near other spherical orbits, including rapid spin | 81/96 | 96/96 |
-| Adjacent $Q$ at $\lvert a\rvert=1-2^{-52}$ or $1-2^{-53}$ | 0/32 | 32/32 |
-| Narrow cones around the polar axis | 7/7 | 7/7 |
+| Additional rays at fixed radii | Passed |
+| --- | ---: |
+| 64 spins, $L=-2a$ and $Q$ on both sides of 27 | 128/128 |
+| Small $L$ or $Q$ near zero | 28/28 |
+| Rays near other spherical orbits, including rapid spin | 96/96 |
+| Adjacent $Q$ at $\lvert a\rvert=1-2^{-52}$ or $1-2^{-53}$ | 32/32 |
+| Narrow cones around the polar axis | 7/7 |
 
 The first batch used $x=(i+0.5)/64$, $a=-0.997+1.994x$, $Q=27\pm10^{-3-12x}$, with the next representable value on the requested side if rounding gave 27. It used the same endpoints as the timed batch near capture. Increasing quadrature order confirmed the rounded reference coordinates.
 
-Across the 128 rays near $r=3$, the largest absolute error in $\mu$ fell from $4.44\times10^{-15}$ to $3.33\times10^{-16}$. The largest scaled error across all 291 current endpoints was $7.33\times10^{-15}$. These rays are separate from the 56 in the Hamiltonian study.
-
-The [CUDA tests](../geokerr_port/cuda/geokerr_compare.cu) also include a ray with $L=10^{-14}$ that passes close to the axis, a polar turn at the target, a latitude just north of launch, and adjacent values of $Q$ at the largest binary64 spin below one. The orbits with adjacent $Q$ make 87 and 68 polar turns. The [uniform affine grid](../geokerr_port/validation/README.md#uniform-affine-grids) matched the CPU solver bit for bit at all 4,096 times.
+The [CUDA tests](../trajectories/tests/endpoints.cu) also include a ray with $L=10^{-14}$ that passes close to the axis, a polar turn at the target, a latitude just north of launch, and adjacent values of $Q$ at the largest binary64 spin below one. The orbits with adjacent $Q$ make 87 and 68 polar turns. The [uniform affine grid](../trajectories/validation/README.md#uniform-affine-grids) matched the CPU solver bit for bit at all 4,096 times.
 
 These measurements apply to the stated inputs. The [renderer](../render.cu) uses a separate solver.
 

@@ -64,7 +64,7 @@ GeodesicLookupTable* precomputeGeodesics(float mass, int num_rays) {
         std::fprintf(stderr, "Expected a positive finite mass.\n");
         return nullptr;
     }
-    // Reference values for comparison and GeoKerr alignment
+    // Photon sphere radius and critical impact parameter
     const float Rs = SCHWARZSCHILD_MULTIPLIER * mass;
     const float bcrit_Rs = bh_bcrit_from_Rs(Rs);
     const float bcrit_M  = bcrit_Rs / mass; // in units of M

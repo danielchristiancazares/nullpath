@@ -35,6 +35,7 @@
 
 #include "bh_common.h"
 #include "bh_types.h"
+#include "bh_carlson.h"
 
 /* ============================================================================
  * HAMILTONIAN CONSTRAINT
@@ -336,33 +337,6 @@ __host__ __device__ inline double schwarzschild_barrier(double M, double b) {
     const double bb = b * b, mm = M * M, cc = 27.0 * mm;
     const double err = fma(b, b, -bb) - (fma(27.0, mm, -cc) + 27.0 * fma(M, M, -mm));
     return (bb - cc) + err;
-}
-
-/**
- * @brief Carlson's symmetric elliptic integral R_F(x, y, z) by duplication.
- *
- * Each pass brings the arguments four times closer together. The loop stops once
- * the fifth-order tail is good to FP64, which needs a factor of at least
- * (3 * 2^-53)^(-1/6) = 380; 500 leaves a margin.
- *
- * @see Carlson (1995), Numerical computation of real or complex elliptic integrals.
- */
-__host__ __device__ inline double bh_carlson_rf(double x, double y, double z) {
-    const double x0 = x, y0 = y, A0 = (x + y + z) / 3.0;
-    const double spread = 500.0 * fmax(fabs(A0 - x), fmax(fabs(A0 - y), fabs(A0 - z)));
-    double A = A0, scale = 1.0;
-    for (int i = 0; i < 40 && spread * scale >= A; ++i) {
-        const double sx = sqrt(x), sy = sqrt(y), sz = sqrt(z);
-        const double lam = sx * (sy + sz) + sy * sz;
-        x = 0.25 * (x + lam);
-        y = 0.25 * (y + lam);
-        z = 0.25 * (z + lam);
-        A = 0.25 * (A + lam);
-        scale *= 0.25;
-    }
-    const double X = (A0 - x0) * scale / A, Y = (A0 - y0) * scale / A, Z = -(X + Y);
-    const double E2 = X * Y - Z * Z, E3 = X * Y * Z;
-    return (1.0 + E2 * (-1.0 / 10.0 + E2 / 24.0 - 3.0 * E3 / 44.0) + E3 / 14.0) / sqrt(A);
 }
 
 /**

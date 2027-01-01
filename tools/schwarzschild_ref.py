@@ -1,6 +1,6 @@
 """Rigorous reference for null geodesics in Schwarzschild spacetime (G = c = 1).
 
-No ODE is ever stepped here, and no code is shared with NullPath or GeoKerr.
+No ODE is ever stepped here, and no code is shared with NullPath.
 
 Fate
     With u = M/r and beta = b/M, a null ray obeys
