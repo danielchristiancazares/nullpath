@@ -103,6 +103,25 @@ class RenderCLI(unittest.TestCase):
         self.assertIsNotNone(residual, result.stdout)
         self.assertLess(float(residual[1]), 1e-8, result.stdout)
 
+    def test_camera_next_to_horizon(self):
+        # The adjacent float radii straddle the horizon at this spin.
+        # Reversing the spin changes the sign of the sampled photon's energy.
+        for spin in ("0.99999994", "-0.99999994"):
+            with self.subTest(spin=spin):
+                options = ("--mode", "accurate", "--spin", spin, "--theta", "90",
+                           "--w", "1", "--h", "1", "--fov", "50")
+                inside = self.render(*options, "--rcam", "0.5001726150512695")
+                self.assertNotEqual(inside.returncode, 0)
+                self.assertIn("horizon", inside.stderr)
+                outside = self.render(*options, "--rcam", "0.5001726746559143")
+                self.assertEqual(outside.returncode, 0, outside.stderr)
+                self.assertIn("camera only", outside.stdout)
+                self.assertNotIn("could not be followed", outside.stderr)
+                residual = re.search(r"H\|max=(\S+)", outside.stdout)
+                self.assertIsNotNone(residual, outside.stdout)
+                self.assertLess(float(residual[1]), 1e-12, outside.stdout)
+                self.assertEqual((self.output / "render.ppm").read_bytes(), b"P6\n1 1\n255\n\0\0\0")
+
     def test_accurate_disk_drift(self):
         for spin, orders, angle in (("0.9", "1", "80"), ("0.998", "3", "80"), ("0.99999", "5", "90")):
             with self.subTest(spin=spin, orders=orders):

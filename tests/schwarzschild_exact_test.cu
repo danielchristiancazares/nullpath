@@ -1,5 +1,5 @@
-// Holds the Schwarzschild closed form to proven values, to exact integer arithmetic and to scale
-// invariance. The expected answers never come from an integrator or from the code under test.
+// Check scattering against proven values, exact integer arithmetic and scale invariance.
+// Check first arrivals separately against high precision quadrature.
 
 #include <cmath>
 #include <cstdint>
@@ -12,6 +12,7 @@
 #include "../include/bh_common.h"
 #include "../include/bh_types.h"
 #include "../include/bh_schwarzschild.h"
+#include "../include/bh_first_arrival.h"
 
 __global__ void precomputeGeodesicsKernel(float mass, const float* impact_parameters,
                                           float* deflection_angles, float* bending_angles,
@@ -68,6 +69,73 @@ static int failed = 0;
 static void verdict(bool ok, const char* what) {
     std::printf("[%s] %s\n", ok ? "pass" : "FAIL", what);
     failed += !ok;
+}
+
+struct ArrivalGrid {
+    SchwarzschildArrival rays[181];
+    KerrArrivalArc equator, south;
+};
+
+__global__ void arrivalKernel(ArrivalGrid* grid) {
+    const int degrees = threadIdx.x;
+    grid->rays[degrees] = schwarzschild_first_arrival(degrees * (BH_PI_D / 180));
+    if (degrees == 0) {
+        grid->equator = kerr_first_arrival_arc(0.01, BH_PI_D / 2);
+        grid->south = kerr_first_arrival_arc(-0.02, 2 * BH_PI_D / 3);
+    }
+}
+
+static void check_arrivals() {
+    ArrivalGrid *device, grid;
+    BH_CUDA_CHECK(cudaMalloc(&device, sizeof(grid)));
+    arrivalKernel<<<1, 181>>>(device);
+    BH_CUDA_CHECK(cudaGetLastError());
+    BH_CUDA_CHECK(cudaMemcpy(&grid, device, sizeof(grid), cudaMemcpyDeviceToHost));
+    BH_CUDA_CHECK(cudaFree(device));
+
+    // For x=M/r in [0,1/2], s=sqrt(1-b^2*x^2*(1-2*x)). Independently
+    // invert integral b/s dx, then integrate b^2/(s*(1+s)) and 1/s^3
+    // with 55 decimal digits. b here is in units of M.
+    const struct { int degrees; double impact, delay, slope; } reference[] = {
+        {0, 0, 0, 0.5},
+        {1, 0.034906141997110698, 0.00030461548664020562, 0.50001903893394775},
+        {90, 2.8476963313950621, 2.3483218232539583, 0.67886335611497798},
+        {120, 3.5391462442088770, 4.0274189146268096, 0.85740529503695073},
+        {180, 4.4572804181266542, 8.2650227635892434, 1.6268310812986671}
+    };
+    int wrong = 0;
+    for (const auto& ref : reference) {
+        const auto host = schwarzschild_first_arrival(ref.degrees * (BH_PI_D / 180));
+        for (const auto& ray : {host, grid.rays[ref.degrees]}) {
+            wrong += !(std::abs(ray.impact_over_M - ref.impact) <= 5e-15 * ref.impact &&
+                       std::abs(ray.delay_over_M - ref.delay) <= 5e-15 * ref.delay &&
+                       std::abs(ray.sweep_derivative - ref.slope) <= 5e-15 * ref.slope);
+        }
+    }
+    verdict(wrong == 0, "Schwarzschild first arrivals on CPU and GPU, impact parameter, delay and angular derivative");
+
+    // Reverse each ray. The existing elliptic integral must give the same
+    // sweep from infinity to the horizon. Even the semicircle is captured.
+    wrong = 0;
+    for (int i = 0; i <= 180; ++i) {
+        const auto orbit = schwarzschild_orbit(1, grid.rays[i].impact_over_M);
+        wrong += orbit.status != RayStatus::Captured || !std::isnan(orbit.alpha) ||
+                 !(std::abs(orbit.dphi - i * (BH_PI_D / 180)) < ANGLE_TOL);
+        if (i > 0) wrong += !(grid.rays[i].delay_over_M > grid.rays[i-1].delay_over_M);
+    }
+    verdict(wrong == 0, "181 first arrivals invert the captured sweep with increasing delay");
+
+    // Direct quadrature of the three second derivatives of the angular
+    // Hamiltonian in section 18.9 gives D = 0.0025424305777497412.
+    wrong = 0;
+    auto check_arc = [&](const KerrArrivalArc& arc, double scale) {
+        wrong += !(std::abs(arc.length / scale - 0.04532930411460143) < 2e-14 &&
+                   std::abs(arc.max_gradient_jump_over_M - 8.914560836253308) < 2e-14 &&
+                   std::abs(arc.integrated_jump_over_M / scale - 0.31737220294920533) < 2e-13);
+    };
+    check_arc(grid.equator, 1e-4);
+    check_arc(grid.south, 3e-4);
+    verdict(wrong == 0, "Kerr first arrival arc and jump in the time gradient at small spin");
 }
 
 int main() {
@@ -171,6 +239,7 @@ int main() {
     }
     verdict(wrong == 0, "weak bending at b/M up to 2^118 on CPU and in the GPU table");
 
+    check_arrivals();
     std::puts(failed ? "[FAIL] schwarzschild_exact_test" : "[pass] schwarzschild_exact_test");
     return failed ? 1 : 0;
 }

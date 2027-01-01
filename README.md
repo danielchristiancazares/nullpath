@@ -123,9 +123,9 @@ make SM=80 quick-test run-exact run-picture run-cli
 
 | Target | What it checks |
 | --- | --- |
-| `run-derivs`, `run-capture`, `run-sky` | Metric derivatives, photon capture near the shadow and sky directions against independent calculations. |
+| `run-derivs`, `run-capture`, `run-sky` | Metric derivatives, horizon areas, photon capture near the shadow and sky directions against independent calculations. |
 | `run-geokerr` | Capture and sky direction against stored answers from the original Fortran GeoKerr. Expect 384 rays, 96 captures and `0 wrong`. The test needs no Fortran compiler. |
-| `quick-test`, `run-exact` | Schwarzschild radii, capture, deflection and weak bending. Set `BH_NUM_RAYS` to change the sample count for `quick-test`. |
+| `quick-test`, `run-exact` | Schwarzschild radii, capture, deflection, weak bending and [first arrivals](#measure-first-arrivals). Set `BH_NUM_RAYS` to change the sample count for `quick-test`. |
 | `run-picture` | Rendered pixels, including [18 cases near the shadow and disk edges](tools/make_kerr_pixels.py). The test runs with double and single precision for captured rays and again with CUDA fast math. |
 | `run-cli` | Arguments, frame names, partial tiles, sample counts and diagnostics. It rebuilds the renderer with CUDA fast math. |
 
@@ -150,6 +150,19 @@ The **[Schwarzschild demo](schwarzschild_blackhole.cu)** counts how many of 100,
 The photon sphere lies at 3 M. The impact parameter `b = L/E` has a critical value of 3√3 M. For escaping rays the solver stores the swept angle Δφ and the bend Δφ − π separately. This preserves small bends even when Δφ rounds to π.
 
 The **[experimental GeoKerr port](geokerr_port/README.md)** runs independently of the renderer. Its [accuracy study](geokerr_port/validation/README.md#independent-accuracy-study) checks CUDA and the original Fortran against numerical solutions of Hamilton's equations for 56 rays. The [A100 results](geokerr_port/validation/README.md#a100-results) distinguish comparisons at fixed affine time from those at fixed radius.
+
+## Measure first arrivals
+
+Which ray from a point on the **past horizon** arrives first in a given direction at infinity? This is the stationary experiment in [Vacuum gravitational collapse VI, section 18.9](https://github.com/openai/math/blob/main/preprints/Vacuum-gravitational-collapse-VI-Black-hole-formation-and-the-concealment-of-vacuum-singularities-December-30-2026/paper.pdf). The renderer still treats the future event horizon as a boundary. These queries run on the CPU after compilation. The tests also exercise the equations on CUDA.
+
+```sh
+make SM=80 app
+./bin/nullpath --first-arrival 180
+./bin/nullpath --kerr-arc 0.01 90
+```
+
+- **Schwarzschild.** Give the angular separation from the source in degrees, from 0 to 180. The radial ray sets the zero of retarded time. At 180° a circle of rays ties for first place at `b/M = 4.457280418126654`, with a delay of `8.26502276358924 M`. Reversing the path gives a captured ray that sweeps π radians.
+- **Kerr.** Give a small nonzero signed spin `a/M` and the source angle from the north pole in degrees, from 60 to 120. Two rays arrive together along an arc of directions at infinity. The command estimates its angular length and how much the angular gradient of arrival time changes across the arc. For the example above the length is about 4.53 microradians. These are [leading terms as spin tends to zero](docs/ARCHITECTURE.md#first-arrivals).
 
 ## References
 

@@ -476,6 +476,13 @@ struct GeodesicStateD {
     double pt, pr, ptheta, pphi;       ///< Covariant 4-momentum
 };
 
+// Evaluate Delta in the same coordinates for the camera and the initial
+// radial velocity. Near extremality both terms can be much smaller than r^2.
+__host__ __device__ inline double kerr_delta_d(double M, double a, double r) {
+    const double x = r - M;
+    return fma(x, x, -(M - a) * (M + a));
+}
+
 /**
  * @brief Compute covariant Kerr metric components (double precision).
  *
@@ -502,7 +509,7 @@ __device__ __host__ inline void kerr_blocks_cov_d(double M, double a, double r, 
     double r2 = r * r;
     double a2 = a * a;
     double Sigma = r2 + a2 * ct * ct;
-    double Delta = r2 - 2.0 * M * r + a2;
+    double Delta = kerr_delta_d(M, a, r);
     double A = (r2 + a2) * (r2 + a2) - a2 * Delta * st2;
 
     g_tt     = -(1.0 - 2.0 * M * r / fmax(BH_EPS_D, Sigma));
@@ -527,7 +534,7 @@ __device__ __host__ inline void kerr_blocks_contra_d(double M, double a, double 
     double r2 = r*r;
     double a2 = a*a;
     double Sigma = fmax(BH_EPS_D, r2 + a2 * ct*ct);
-    double Delta = r2 - 2.0*M*r + a2;
+    double Delta = kerr_delta_d(M, a, r);
     double A = (r2 + a2)*(r2 + a2) - a2 * Delta * st2;
 
     grr     = fmax(BH_EPS_D, Delta) / Sigma;
@@ -553,7 +560,7 @@ __device__ __host__ inline void kerr_blocks_contra_derivs_d(double M, double a, 
     double a2 = a*a;
     double B = r2 + a2;
     double Sigma = r2 + a2 * c*c;
-    double Delta = r2 - 2.0*M*r + a2;
+    double Delta = kerr_delta_d(M, a, r);
     double A = (B*B) - a2 * Delta * s2;
     double D = Sigma * Delta;
     double D2 = D*D + 1e-48;
@@ -700,7 +707,7 @@ __host__ __device__ inline GeodesicStateD kerr_polar_ray(double M, double a, dou
                                                          double theta, double phi,
                                                          double nr, double nth, double nphi) {
     const double sigma = r*r + a*a;
-    const double lapse = sqrt((sigma - 2*M*r) / sigma);
+    const double lapse = sqrt(kerr_delta_d(M, a, r) / sigma);
     const double meridian = phi + atan2(theta == 0.0 ? nphi : -nphi, nth);
     return {0.0, r, theta, meridian, -lapse, nr / lapse, sqrt(sigma) * hypot(nth, nphi), 0.0};
 }
@@ -861,7 +868,7 @@ __device__ __host__ inline GeodesicStateD init_ray_from_camera_zamo_d(double M, 
     const double c = cos(theta_cam), s = sin(theta_cam);
     const double r2 = r_cam * r_cam, a2 = a * a;
     const double sigma = r2 + a2 * c * c;
-    const double delta = r2 - 2.0 * M * r_cam + a2;
+    const double delta = kerr_delta_d(M, a, r_cam);
     const double A = (r2 + a2) * (r2 + a2) - a2 * delta * s * s;
     const double lapse = sqrt(delta * sigma / A);
     const double omega = 2.0 * M * a * r_cam / A;
@@ -1097,7 +1104,7 @@ struct KerrMotion {
         const double cp = cos(at.phi), sp = sin(at.phi);
         const double w = 1.0 / at.r, up = -at.ptheta;
         const double along = s == 0.0 ? 0.0 : -at.pphi / s;
-        const double dw = (1.0 - 2.0*M*w + double(a)*a*w*w) * at.pr;
+        const double dw = kerr_delta_d(M, a, at.r) * w * w * at.pr;
         return {{Real(w), Real(s*cp), Real(s*sp), Real(c)},
                 {Real(dw), Real(c*cp*up - sp*along), Real(c*sp*up + cp*along), Real(-s*up)}};
     }

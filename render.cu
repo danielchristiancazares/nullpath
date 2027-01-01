@@ -147,8 +147,12 @@ struct CapturedMotion : KerrMotion<Real> {
 
     __device__ MinoState<Real> initial(const GeodesicStateD& camera) const {
         auto s = this->start(camera);
-        const Real w = s.x[0];
-        s.v[0] = (this->E + this->B*w*w - s.v[0]) / horizon_factor(w);
+        // Rationalize (P-w')/D using the null constraint. P and w' are
+        // positive here, even for negative energy in the ergosphere.
+        // Keep the camera precision when E and the rotation term cancel.
+        const double w = 1 / camera.r, E = -camera.pt, a = this->a;
+        const double P = E + a*(a*E - camera.pphi)*w*w;
+        s.v[0] = Real(this->K*w*w / (P + s.v[0]));
         return s;
     }
 };

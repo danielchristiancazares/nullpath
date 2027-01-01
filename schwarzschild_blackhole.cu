@@ -10,11 +10,15 @@
 #include <new>
 #include <chrono>
 #include <cstdlib>
+#include <cerrno>
+#include <cstring>
+#include <stdexcept>
 
 // Centralized constants and shared types
 #include "include/bh_common.h"
 #include "include/bh_types.h"
 #include "include/bh_schwarzschild.h"
+#include "include/bh_first_arrival.h"
 
 // (Types moved to include/bh_types.h)
 
@@ -171,9 +175,55 @@ GeodesicLookupTable* precomputeGeodesics(float mass, int num_rays) {
     return table.release();
 }
 
-// Simple test program
 #ifndef BLACKHOLE_NO_MAIN
-int main() {
+static double arrival_number(const char* text) {
+    char* end;
+    errno = 0;
+    const double value = std::strtod(text, &end);
+    if (text == end || *end || errno == ERANGE || !std::isfinite(value))
+        throw std::invalid_argument("Expected a finite number.");
+    return value;
+}
+
+// A single query uses the host version of the same functions tested on CUDA.
+static void report_arrival(int argc, char** argv) {
+    constexpr double radians = BH_PI_D / 180;
+    if (argc == 3 && std::strcmp(argv[1], "--first-arrival") == 0) {
+        const double separation = arrival_number(argv[2]);
+        if (separation < 0 || separation > 180)
+            throw std::invalid_argument("Separation must be between 0 and 180 degrees.");
+        const auto ray = schwarzschild_first_arrival(separation * radians);
+        std::printf("Schwarzschild first arrival from the past horizon to infinity\n"
+                    "Separation %.15g deg, b/M=%.16g, delay/M=%.16g relative to the radial ray\n",
+                    separation, ray.impact_over_M, ray.delay_over_M);
+        return;
+    }
+    if (argc == 4 && std::strcmp(argv[1], "--kerr-arc") == 0) {
+        const double spin = arrival_number(argv[2]), theta = arrival_number(argv[3]);
+        if (spin == 0 || std::fabs(spin) >= 1)
+            throw std::invalid_argument("The Kerr arc requires 0 < |a/M| < 1. Use a small spin.");
+        if (theta < 60 || theta > 120)
+            throw std::invalid_argument("Source colatitude must be between 60 and 120 degrees.");
+        const auto arc = kerr_first_arrival_arc(spin, theta * radians);
+        std::printf("Two earliest rays from the past Kerr horizon, leading terms for small |a/M|\n"
+                    "a/M=%.12g, source colatitude %.12g deg, arc length=%.12g rad\n"
+                    "Arrival time gradient jump, maximum/M=%.12g, integral/M=%.12g\n",
+                    spin, theta, arc.length, arc.max_gradient_jump_over_M, arc.integrated_jump_over_M);
+        return;
+    }
+    throw std::invalid_argument("Usage: nullpath [--first-arrival SEPARATION_DEG | --kerr-arc SPIN THETA_DEG]");
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1) {
+        try {
+            report_arrival(argc, argv);
+            return 0;
+        } catch (const std::invalid_argument& error) {
+            std::fprintf(stderr, "%s\n", error.what());
+            return 2;
+        }
+    }
     printf("NullPath — CUDA null-geodesic tracer (Schwarzschild)\n");
     printf("====================================================\n");
     

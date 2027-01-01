@@ -143,6 +143,33 @@ static RelErrStats run_suite(double M, double a, int samples, double tol, double
     return st;
 }
 
+// Integrate the angular metric in mu = cos(theta) at r_+. The uncharged
+// Kerr-Newman Penrose equality and its area bound select the outer horizon.
+static int check_horizon_area() {
+    constexpr int samples = 256;
+    const double fastest = std::nextafter(1.0f, 0.0f);
+    int cases = 0, errors = 0;
+    for (double mass : {1e-3, 1.0, 10.0, 1e6}) {
+        for (double spin : {-fastest, -0.998, -0.9, -0.5, -0.01, 0., 0.01, 0.5, 0.9, 0.998, fastest}) {
+            const double a = mass * spin, J = mass * a;
+            const double horizon = mass + std::sqrt(mass*mass - a*a);
+            double sum = 0;
+            for (int i = 0; i < samples; ++i) {
+                const double theta = std::acos((2.0*i+1)/samples - 1);
+                double tt, tp, pp, rr, thth;
+                kerr_blocks_cov_d(mass, a, horizon, theta, tt, tp, pp, rr, thth);
+                sum += std::sqrt(thth*pp) / std::sin(theta);
+            }
+            const double area = 4*BH_PI_D*sum / samples;
+            const double mass2 = area/(16*BH_PI_D) + 4*BH_PI_D*J*J/area;
+            errors += !(area > 8*BH_PI_D*std::abs(J) && std::abs(mass2/(mass*mass) - 1) < 1e-13);
+            ++cases;
+        }
+    }
+    std::printf("[area-test] %d Kerr horizons, %d outside tolerance\n", cases, errors);
+    return errors;
+}
+
 int main(int argc, char** argv) {
     // Config via env or defaults
     int samples = 1000;
@@ -158,7 +185,7 @@ int main(int argc, char** argv) {
 
     std::printf("[deriv-test] samples=%d tol=%.3e abs_tol=%.3e seed=%u M=%.3f\n", samples, tol, abs_tol, seed, M);
     std::vector<double> spins = {0.0, 0.5, 0.9};
-    bool all_ok = true;
+    int failures = check_horizon_area();
     for (double a_over_M : spins) {
         double a = a_over_M * M;
         RelErrStats st = run_suite(M, a, samples, tol, abs_tol, seed ^ (unsigned)std::llround(1000*a_over_M));
@@ -167,14 +194,14 @@ int main(int argc, char** argv) {
         std::printf("[spin a/M=%.2f] max |rel err| (th-derivs): gtt=%.2e gtphi=%.2e gphiphi=%.2e grr=%.2e gthth=%.2e\n",
                     a_over_M, st.max_rel_gtt_th, st.max_rel_gtphi_th, st.max_rel_gphiphi_th, st.max_rel_grr_th, st.max_rel_gthth_th);
         std::printf("[spin a/M=%.2f] samples exceeding tol: %d / %d\n", a_over_M, st.fails, samples);
-        all_ok = all_ok && (st.fails == 0);
+        failures += st.fails;
     }
 
-    if (all_ok) {
-        std::puts("[pass] Kerr analytic derivative self-test within tolerance.");
+    if (failures == 0) {
+        std::puts("[pass] Kerr metric derivatives and horizon areas within tolerance.");
         return 0;
     } else {
-        std::puts("[fail] Some samples exceeded derivative tolerance; inspect logs.");
+        std::printf("[fail] %d Kerr metric checks exceeded tolerance.\n", failures);
         return 1;
     }
 }
