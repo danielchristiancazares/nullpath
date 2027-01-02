@@ -19,10 +19,10 @@ SM ?= 89
 NVFLAGS = -O3 -arch=sm_$(SM) -std=c++17 -allow-unsupported-compiler -D_USE_MATH_DEFINES
 NVLIBS = -lcudart
 BUILD_DIR = build
-CUDA_DIR = cuda
-VALIDATION_DIR = validation
+INCLUDES = -Iinclude -Isrc
+TOOLS_DIR = ../tools
 TRAJECTORIES ?= $(BUILD_DIR)/trajectories$(EXE)
-ENDPOINT_HEADERS = cuda/nullpath.h cuda/motion.cuh cuda/affine.cuh
+ENDPOINT_HEADERS = include/nullpath.h src/motion.cuh src/affine.cuh
 ENDPOINT_OBJECT = $(BUILD_DIR)/endpoints$(OBJ)
 
 all: cuda
@@ -46,29 +46,29 @@ else
 	mkdir -p $(BUILD_DIR)
 endif
 
-$(ENDPOINT_OBJECT): cuda/endpoints.cu $(ENDPOINT_HEADERS) | $(BUILD_DIR)
-	$(NVCC) $(NVFLAGS) --fmad=false -dc $< -o $@
+$(ENDPOINT_OBJECT): src/endpoints.cu $(ENDPOINT_HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVFLAGS) $(INCLUDES) --fmad=false -dc $< -o $@
 
-$(TRAJECTORIES): cuda/trajectories.cu cuda/nullpath.h $(ENDPOINT_OBJECT) | $(BUILD_DIR)
-	$(NVCC) $(NVFLAGS) $< $(ENDPOINT_OBJECT) -o $@ $(NVLIBS)
+$(TRAJECTORIES): src/cli.cu include/nullpath.h $(ENDPOINT_OBJECT) | $(BUILD_DIR)
+	$(NVCC) $(NVFLAGS) $(INCLUDES) $< $(ENDPOINT_OBJECT) -o $@ $(NVLIBS)
 
-$(BUILD_DIR)/test_endpoints$(EXE): tests/endpoints.cu cuda/nullpath.h $(ENDPOINT_OBJECT) | $(BUILD_DIR)
-	$(NVCC) $(NVFLAGS) $< $(ENDPOINT_OBJECT) -o $@ $(NVLIBS)
+$(BUILD_DIR)/test_endpoints$(EXE): tests/test_endpoints.cu include/nullpath.h $(ENDPOINT_OBJECT) | $(BUILD_DIR)
+	$(NVCC) $(NVFLAGS) $(INCLUDES) $< $(ENDPOINT_OBJECT) -o $@ $(NVLIBS)
 
-$(BUILD_DIR)/carlson_validator$(EXE): tests/carlson.cu ../include/bh_carlson.h | $(BUILD_DIR)
-	$(NVCC) $(NVFLAGS) -o $@ $< $(NVLIBS)
+$(BUILD_DIR)/carlson_validator$(EXE): tests/test_carlson.cu ../include/nullpath/carlson.h | $(BUILD_DIR)
+	$(NVCC) $(NVFLAGS) -I../include -o $@ $< $(NVLIBS)
 
-$(BUILD_DIR)/test_directions$(EXE): tests/directions.cu cuda/motion.cuh cuda/batch.cuh | $(BUILD_DIR)
-	$(NVCC) $(NVFLAGS) -o $@ $< $(NVLIBS)
+$(BUILD_DIR)/test_directions$(EXE): tests/test_directions.cu src/motion.cuh src/batch.cuh | $(BUILD_DIR)
+	$(NVCC) $(NVFLAGS) $(INCLUDES) -o $@ $< $(NVLIBS)
 
-$(BUILD_DIR)/libnullpath.so: $(CUDA_DIR)/endpoints.cu $(ENDPOINT_HEADERS) | $(BUILD_DIR)
-	$(NVCC) $(NVFLAGS) --fmad=false -rdc=true -shared -Xcompiler -fPIC $< -o $@
+$(BUILD_DIR)/libnullpath.so: src/endpoints.cu $(ENDPOINT_HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVFLAGS) $(INCLUDES) --fmad=false -rdc=true -shared -Xcompiler -fPIC $< -o $@
 
 accuracy: $(BUILD_DIR)/libnullpath.so
-	$(PYTHON) $(VALIDATION_DIR)/accuracy.py
+	$(PYTHON) validation/accuracy.py
 
-$(BUILD_DIR)/benchmark$(OBJ): tests/benchmark.cu cuda/endpoints.cu $(ENDPOINT_HEADERS) | $(BUILD_DIR)
-	$(NVCC) $(NVFLAGS) --fmad=false -dc $< -o $@
+$(BUILD_DIR)/benchmark$(OBJ): benchmarks/benchmark.cu src/endpoints.cu $(ENDPOINT_HEADERS) | $(BUILD_DIR)
+	$(NVCC) $(NVFLAGS) $(INCLUDES) --fmad=false -dc $< -o $@
 
 $(BUILD_DIR)/benchmark$(EXE): $(BUILD_DIR)/benchmark$(OBJ)
 	$(NVCC) $(NVFLAGS) $^ -o $@ $(NVLIBS)
@@ -90,8 +90,8 @@ directions: $(BUILD_DIR)/test_directions$(EXE)
 test: validate compare directions
 
 reference-data:
-	$(PYTHON) $(VALIDATION_DIR)/test_data/make_geodesic_inputs.py
-	$(PYTHON) $(VALIDATION_DIR)/test_data/make_elliptic_reference.py
+	$(PYTHON) $(TOOLS_DIR)/make_camera_grid.py
+	$(PYTHON) $(TOOLS_DIR)/make_elliptic_reference.py
 
 clean:
 ifeq ($(OS),Windows_NT)

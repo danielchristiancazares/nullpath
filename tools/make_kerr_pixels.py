@@ -1,15 +1,15 @@
 """Calculate the left pixel of a 3 by 1 exposure for the renderer tests.
 
-Run with python-flint, as for make_kerr_golden.py. The camera is on the
+Run with python-flint, as for make_kerr_sky.py. The camera is on the
 equator. The calculation starts with the physical direction of sample zero.
 It uses neither the renderer's camera routines nor its orbit solver.
 """
-from pathlib import Path
 from struct import pack, unpack
 
 from flint import acb, acb_poly, arb, ctx
 
-from make_kerr_golden import amplitude
+from make_kerr_sky import amplitude
+from reference_paths import HEADER_FIXTURES
 
 
 def parameter(x):
@@ -180,6 +180,6 @@ if __name__ == "__main__":
         color = ", ".join(map(str, rgb(*case)))
         lines.append(f"    {{{fields}, {{{color}}}}},")
     lines.append("};")
-    path = Path(__file__).resolve().parent.parent / "tests" / "kerr_pixels.h"
+    path = HEADER_FIXTURES / "kerr_pixels.h"
     path.write_bytes(("\n".join(lines) + "\n").encode())
     print(f"Wrote {len(lines)-4} cases to {path}")

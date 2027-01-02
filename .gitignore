@@ -25,7 +25,7 @@ render_*.ppm
 kerr_*.ppm
 
 # Keep the example shown in the README.
-!/docs/kerr-disk.png
+!/docs/images/kerr-disk.png
 
 # Profiles and logs
 profile*
@@ -50,6 +50,6 @@ venv/
 # Internal (do not publish)
 AGENTS.md
 
-# Local archive of the former comparison, including saved experiments
-/geokerr_port/
+# Local reports, finished renders and manual validation runs
+/results/
 /trajectories/validation/runs/

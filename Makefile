@@ -1,4 +1,4 @@
-# Simple CUDA Makefile for NullPath (blackhole project)
+# NullPath renderer, Schwarzschild demo and tests
 
 NVCC ?= nvcc
 STD ?= c++17
@@ -24,7 +24,12 @@ EXEEXT :=
 PYTHON ?= python3
 endif
 
+SCHWARZSCHILD_SRC := src/schwarzschild_precompute.cu
+RENDER_SRC := src/render.cu
+TEST_INCLUDES := -Iinclude -Itests -Isrc
+
 BIN := bin
+RENDER_DIR := results/renders
 APP := $(BIN)/nullpath
 TEST := $(BIN)/bh_sanity_test
 TEST_DERIVS := $(BIN)/bh_kerr_derivs
@@ -60,22 +65,22 @@ trajectories: $(BIN)
 run-trajectories:
 	$(MAKE) -C trajectories SM=$(SM) test
 
-$(BIN):
+$(BIN) $(RENDER_DIR):
 ifeq ($(OS),Windows_NT)
-	@pwsh -NoProfile -Command "New-Item -ItemType Directory -Force -Path '$(BIN)' | Out-Null"
+	@pwsh -NoProfile -Command "New-Item -ItemType Directory -Force -Path '$@' | Out-Null"
 else
-	@mkdir -p $(BIN)
+	@mkdir -p $@
 endif
 
 app: $(BIN)
-	$(NVCC) $(CXXFLAGS) -arch=$(ARCH) -Iinclude schwarzschild_blackhole.cu -o $(APP)
+	$(NVCC) $(CXXFLAGS) -arch=$(ARCH) -Iinclude $(SCHWARZSCHILD_SRC) -o $(APP)
 
 debug: $(BIN)
-	$(NVCC) $(DBGFLAGS) -arch=$(ARCH) -Iinclude schwarzschild_blackhole.cu -o $(APP)
+	$(NVCC) $(DBGFLAGS) -arch=$(ARCH) -Iinclude $(SCHWARZSCHILD_SRC) -o $(APP)
 
 test: $(BIN)
-	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude -DBLACKHOLE_NO_MAIN \
-		tests/bh_sanity_test.cu schwarzschild_blackhole.cu -o $(TEST)
+	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) $(TEST_INCLUDES) -DBLACKHOLE_NO_MAIN \
+		tests/schwarzschild/test_precompute.cu $(SCHWARZSCHILD_SRC) -o $(TEST)
 
 run-test: test
 ifeq ($(OS),Windows_NT)
@@ -91,11 +96,11 @@ else
 	BH_NUM_RAYS=$(BH_NUM_RAYS) ./$(TEST_EXE)
 endif
 
-# Closed-form scattering against proven values (tests/schwarzschild_golden.h)
+# Closed-form scattering against proven values (tests/fixtures/schwarzschild_scattering.h)
 .PHONY: test-exact run-exact
 test-exact: $(BIN)
-	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude -DBLACKHOLE_NO_MAIN \
-		tests/schwarzschild_exact_test.cu schwarzschild_blackhole.cu -o $(TEST_EXACT)
+	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) $(TEST_INCLUDES) -DBLACKHOLE_NO_MAIN \
+		tests/schwarzschild/test_scattering.cu $(SCHWARZSCHILD_SRC) -o $(TEST_EXACT)
 
 run-exact: test-exact
 ifeq ($(OS),Windows_NT)
@@ -107,7 +112,7 @@ endif
 # Analytic derivative self-test (host-only)
 .PHONY: test-derivs run-derivs
 test-derivs: $(BIN)
-	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude tests/test_kerr_derivs.cu -o $(TEST_DERIVS)
+	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) $(TEST_INCLUDES) tests/kerr/test_derivatives.cu -o $(TEST_DERIVS)
 
 run-derivs: test-derivs
 ifeq ($(OS),Windows_NT)
@@ -119,7 +124,7 @@ endif
 # Closed-form Kerr shadow against published photon orbits (host-only)
 .PHONY: test-capture run-capture
 test-capture: $(BIN)
-	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude tests/test_kerr_capture.cu -o $(TEST_CAPTURE)
+	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) $(TEST_INCLUDES) tests/kerr/test_capture.cu -o $(TEST_CAPTURE)
 
 run-capture: test-capture
 ifeq ($(OS),Windows_NT)
@@ -128,10 +133,10 @@ else
 	./$(TEST_CAPTURE_EXE)
 endif
 
-# The point of the sky behind a pixel, against proven values in tests/kerr_golden.h (host-only)
+# The point of the sky behind a pixel, against proven values in tests/fixtures/kerr_sky.h (host-only)
 .PHONY: test-sky run-sky
 test-sky: $(BIN)
-	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude tests/test_kerr_sky.cu -o $(TEST_SKY)
+	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) $(TEST_INCLUDES) tests/kerr/test_sky.cu -o $(TEST_SKY)
 
 run-sky: test-sky
 ifeq ($(OS),Windows_NT)
@@ -143,7 +148,7 @@ endif
 # Shadow and sky against independent ball arithmetic (host only)
 .PHONY: test-camera-grid run-camera-grid
 test-camera-grid: $(BIN)
-	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude tests/test_kerr_camera_grid.cu -o $(TEST_CAMERA_GRID)
+	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) $(TEST_INCLUDES) tests/kerr/test_camera_grid.cu -o $(TEST_CAMERA_GRID)
 
 run-camera-grid: test-camera-grid
 ifeq ($(OS),Windows_NT)
@@ -155,9 +160,9 @@ endif
 # Rendered pictures against what an upright camera must see, with rays in FP64 and in FP32
 .PHONY: test-picture run-picture
 test-picture: $(BIN)
-	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude tests/render_test.cu -o $(TEST_PICTURE)
-	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude -DBH_FP64_GEODESIC=0 tests/render_test.cu -o $(TEST_PICTURE32)
-	$(NVCC) -O3 -use_fast_math -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude tests/render_test.cu -o $(TEST_PICTURE_FAST)
+	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) $(TEST_INCLUDES) tests/renderer/test_picture.cu -o $(TEST_PICTURE)
+	$(NVCC) -O2 -std=$(STD) $(COMPAT) -arch=$(ARCH) $(TEST_INCLUDES) -DBH_FP64_GEODESIC=0 tests/renderer/test_picture.cu -o $(TEST_PICTURE32)
+	$(NVCC) -O3 -use_fast_math -std=$(STD) $(COMPAT) -arch=$(ARCH) $(TEST_INCLUDES) tests/renderer/test_picture.cu -o $(TEST_PICTURE_FAST)
 
 run-picture: test-picture
 ifeq ($(OS),Windows_NT)
@@ -172,7 +177,11 @@ endif
 
 .PHONY: run-cli
 run-cli: render-fast
-	$(PYTHON) -B tests/render_cli_test.py $(RENDER_EXE)
+	$(PYTHON) -B tests/renderer/test_cli.py $(RENDER_EXE)
+
+.PHONY: docs
+docs:
+	doxygen Doxyfile
 
 clean:
 ifeq ($(OS),Windows_NT)
@@ -182,23 +191,23 @@ else
 endif
 
 render: $(BIN)
-	$(NVCC) -O3 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude render.cu -o $(RENDER)
+	$(NVCC) -O3 -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude $(RENDER_SRC) -o $(RENDER)
 
-render-run: render
+render-run: render | $(RENDER_DIR)
 ifeq ($(OS),Windows_NT)
-	@pwsh -NoProfile -Command "& '$(RENDER_EXE)' --out render.ppm --w 1280 --h 720 --fov 50 --mass 10 --rcam 50 --samples 1"
+	@pwsh -NoProfile -Command "& '$(RENDER_EXE)' --out $(RENDER_DIR)/render.ppm --w 1280 --h 720 --fov 50 --mass 10 --rcam 50 --samples 1"
 else
-	./$(RENDER_EXE) --out render.ppm --w 1280 --h 720 --fov 50 --mass 10 --rcam 50 --samples 1
+	./$(RENDER_EXE) --out $(RENDER_DIR)/render.ppm --w 1280 --h 720 --fov 50 --mass 10 --rcam 50 --samples 1
 endif
 
 render-fast: $(BIN)
-	$(NVCC) -O3 -use_fast_math -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude render.cu -o $(RENDER)
+	$(NVCC) -O3 -use_fast_math -std=$(STD) $(COMPAT) -arch=$(ARCH) -Iinclude $(RENDER_SRC) -o $(RENDER)
 
-render-4k: render-fast
+render-4k: render-fast | $(RENDER_DIR)
 ifeq ($(OS),Windows_NT)
-	@pwsh -NoProfile -Command "& '$(RENDER_EXE)' --out render_4k.ppm --w 3840 --h 2160 --fov 55 --mass 10 --rcam 50 --samples 2 --tile 256"
+	@pwsh -NoProfile -Command "& '$(RENDER_EXE)' --out $(RENDER_DIR)/render_4k.ppm --w 3840 --h 2160 --fov 55 --mass 10 --rcam 50 --samples 2 --tile 256"
 else
-	./$(RENDER_EXE) --out render_4k.ppm --w 3840 --h 2160 --fov 55 --mass 10 --rcam 50 --samples 2 --tile 256
+	./$(RENDER_EXE) --out $(RENDER_DIR)/render_4k.ppm --w 3840 --h 2160 --fov 55 --mass 10 --rcam 50 --samples 2 --tile 256
 endif
 
 # Query the GPU only when the caller requests automatic detection.
@@ -260,13 +269,13 @@ endif
 	ffmpeg -y -framerate $(FPS) -i $(PAT) -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p $(OUT)
 
 .PHONY: render-long
-render-long: render-fast
+render-long: render-fast | $(RENDER_DIR)
 	@echo "[info] Starting long render: 4K, spin=0.9, spp-total=64 (4 spp x 16 passes)"
 ifeq ($(OS),Windows_NT)
-	@pwsh -NoProfile -Command "& '$(RENDER_EXE)' --out kerr_4k.ppm --w 3840 --h 2160 --fov 55 --mass 10 --rcam 50 --theta 80 --spin 0.9 --spp-total 64 --samples 4 --checkpoint-every 4 --tile 256"
+	@pwsh -NoProfile -Command "& '$(RENDER_EXE)' --out $(RENDER_DIR)/kerr_4k.ppm --w 3840 --h 2160 --fov 55 --mass 10 --rcam 50 --theta 80 --spin 0.9 --spp-total 64 --samples 4 --checkpoint-every 4 --tile 256"
 else
 	./$(RENDER_EXE) \
-	  --out kerr_4k.ppm --w 3840 --h 2160 --fov 55 \
+	  --out $(RENDER_DIR)/kerr_4k.ppm --w 3840 --h 2160 --fov 55 \
 	  --mass 10 --rcam 50 --theta 80 --spin 0.9 \
 	  --spp-total 64 --samples 4 --checkpoint-every 4 --tile 256
 endif

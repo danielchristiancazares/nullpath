@@ -2,9 +2,9 @@
 
 NullPath traces photons around spinning black holes in CUDA C++17. Compute trajectories on an NVIDIA GPU, render a thin accretion disk or measure gravitational bending. The [trajectory solver](trajectories/README.md) and [renderer](docs/ARCHITECTURE.md) solve the Kerr equations independently. The tests use FLINT, quadrature and Hamilton’s equations to check their answers.
 
-[Quickstart](#quickstart) · [Photon trajectories](#trace-a-photon) · [Colab](#run-on-colab) · [Camera and disk](#camera-and-disk) · [Video](#frame-sequences) · [Tests](#test-the-physics) · [Solvers](#explore-the-solvers)
+[Quickstart](#quickstart) · [Photon trajectories](#trace-a-photon) · [Colab](#run-on-colab) · [Camera and disk](#camera-and-disk) · [Video](#frame-sequences) · [Tests](#test-the-physics) · [Solvers](#explore-the-solvers) · [Layout](#repository-layout)
 
-![A bright crescent on the left and a thin arc of light around a black hole, seen just above the disk](docs/kerr-disk.png)
+![A bright crescent on the left and a thin arc of light around a black hole, seen just above the disk](docs/images/kerr-disk.png)
 
 *The camera looks across the disk from 10° above its plane. Gravity bends light from the far side over the shadow. Gas moving toward the camera makes the left side brighter.*
 
@@ -58,10 +58,9 @@ These commands use inverse radius in units of M and μ = cos θ. The renderer ta
 
 ## Run on Colab
 
-Run `git archive -o nullpath.zip HEAD` from the repository root to package the last commit. Upload the ZIP to the Files panel in a Colab GPU runtime. Paste this cell into the notebook. For GPUs other than the A100, adjust `SM` as above.
+Put the current source tree in `/content/nullpath` on a Colab GPU runtime. The renderer needs the root Makefile, `src/` and `include/nullpath/`. Include `tests/`, `tools/` and `trajectories/` to run the tests. For GPUs other than the A100, adjust `SM` as above.
 
 ```python
-!unzip -qo /content/nullpath.zip -d /content/nullpath
 %cd /content/nullpath
 !make SM=80 render
 !./bin/render --spin 0.9 --theta 80 --fov 16 --samples 4 --disk-max-orders 3 --disk-gain 800 --tonemap reinhard
@@ -89,14 +88,14 @@ Separate each option from its value with a space, as in `--spin 0.9`. Angles use
 
 **Where do the extra arcs come from?** As the renderer traces light backward from the camera, it counts every crossing of the equatorial plane. The disk extends from the innermost stable circular orbit to 40 M. Within those limits, the renderer adds light at each crossing in proportion to `g³ / r²`, where `g` is the [ratio of observed to emitted photon energy](docs/ARCHITECTURE.md#brightness) and `r` is the radius in M.
 
-[One test ray](tests/render_test.cu) crosses the plane at 5.12 M and 7.51 M. At zero spin the disk starts at 6 M, so the first crossing falls in the gap. With `--disk-max-orders 2`, the second crossing adds disk light. To hide the disk entirely, use `--no-disk` or `--disk-max-orders 0`.
+[One test ray](tests/renderer/test_picture.cu) crosses the plane at 5.12 M and 7.51 M. At zero spin the disk starts at 6 M, so the first crossing falls in the gap. With `--disk-max-orders 2`, the second crossing adds disk light. To hide the disk entirely, use `--no-disk` or `--disk-max-orders 0`.
 
 ### Choose the observer
 
-- `--mode balanced` (default) and `--mode fast` use a static camera outside the ergosphere. At the static limit and inside the ergosphere they use a zero angular momentum observer (ZAMO). Both use fixed steps for captured rays.
-- `--mode accurate` always uses a ZAMO. It enables diagnostics and uses adaptive steps for captured rays in the default double precision build.
+- `--mode balanced` (default) and `--mode fast` use a static camera outside the ergosphere. At the static limit and inside the ergosphere they use a zero angular momentum observer (ZAMO).
+- `--mode accurate` always uses a ZAMO. It enables diagnostics.
 
-**Changing the observer can shift the shadow.** To inspect a specific view, keep the same mode and add `--check-invariants`. All modes solve escaping trajectories in double precision.
+**Changing the observer can shift the shadow.** To inspect a specific view, keep the same mode and add `--check-invariants`. All modes use the [direct disk solver](docs/KERR_DISK.md). It finds the times when the photon crosses the equator and evaluates the radius at those times.
 
 ### Image quality and checkpoints
 
@@ -140,10 +139,10 @@ make SM=80 quick-test run-exact run-picture run-cli
 | Target | What it checks |
 | --- | --- |
 | `run-derivs`, `run-capture`, `run-sky` | Metric derivatives, horizon areas, photon capture near the shadow and sky directions against independent calculations. |
-| `run-camera-grid` | Compare the renderer with [384 independent calculations](trajectories/validation/test_data/make_geodesic_inputs.py) using FLINT. Expect 96 captures and `0 wrong`. |
+| `run-camera-grid` | Compare the renderer with [384 independent calculations](tools/make_camera_grid.py) using FLINT. Expect 96 captures and `0 wrong`. |
 | `run-trajectories` | Check CUDA elliptic integrals, all eight radial cases, both visits to a radius, latitude crossings, affine samples, sky coordinates and 291 endpoints from independent quadrature. |
 | `quick-test`, `run-exact` | Schwarzschild radii, capture, deflection, weak bending and [first arrivals](#measure-first-arrivals). Set `BH_NUM_RAYS` to change the sample count for `quick-test`. |
-| `run-picture` | Rendered pixels, including [18 cases near the shadow and disk edges](tools/make_kerr_pixels.py). The test runs with double and single precision for captured rays and again with CUDA fast math. |
+| `run-picture` | Check crossing times, radii and radial directions against FLINT. Check rendered pixels in double precision, mixed precision and CUDA fast math, including [18 cases near the shadow and disk edges](tools/make_kerr_pixels.py). |
 | `run-cli` | Arguments, frame names, partial tiles, sample counts and diagnostics. It rebuilds the renderer with CUDA fast math. |
 
 `make SM=80 test` only builds the Schwarzschild sanity test. `make SM=80 render-fast` enables CUDA fast math at compile time, independently of `--mode fast`. After `run-cli`, rebuild with `make SM=80 render` on an A100 to restore standard math.
@@ -158,27 +157,47 @@ On Linux, the [validation tools](trajectories/validation/README.md) integrate Ha
 | `make -C trajectories/validation SM=80 test` | Compare CUDA with the CPU solver at 4,096 affine times through a radial turn. | The same tools plus CUDA and a GPU |
 | `make -C trajectories SM=80 accuracy` | Compare 56 rays at fixed radius and fixed affine time using increasing precision. | CUDA, a GPU, Python 3.10 or newer and `mpmath` |
 
-Ordinary tests read the supplied reference values. To regenerate the camera and elliptic integral tables, install `python-flint` and run `make -C trajectories SM=80 reference-data`. To regenerate the expected pixel colors, run `python tools/make_kerr_pixels.py`. Both commands overwrite the corresponding test data.
+Ordinary tests read the supplied reference values. To regenerate the camera and elliptic integral tables, install `python-flint` and run `make -C trajectories SM=80 reference-data`. To regenerate the expected pixel colors, run `python tools/make_kerr_pixels.py`. To regenerate the equatorial crossings, run `python tools/make_kerr_crossings.py` with `python-flint`. Each command overwrites the corresponding test data.
 
 ### Read the diagnostics
 
 `--check-invariants` reports the largest absolute Hamiltonian (ideally zero for light) and the largest relative errors in energy and axial angular momentum at each checkpoint.
 
-- `camera and disk` includes the camera, accepted steps for captured rays and equatorial crossings for escaping rays. `camera only` means no disk step ran.
+- `camera and disk` includes the camera and the equatorial crossings of both captured and escaping rays. `max disk steps/ray` counts the most crossings evaluated on any ray so far. `camera only` means that count is zero.
 - The solver carries energy as a constant, so zero energy drift is expected. Use `run-sky` to check the final sky direction separately.
 - If a ray cannot finish, the renderer marks that sample magenta. Averaging can hide the color, so check the warning count after each frame.
 
+## Repository layout
+
+| Directory | What it contains |
+| --- | --- |
+| [`src/`](src) | The Kerr renderer and the Schwarzschild demo |
+| [`include/nullpath/`](include/nullpath) | Shared math, geometry and camera headers |
+| [`tests/`](tests) | Kerr, renderer and Schwarzschild tests, with reference headers in `fixtures/` |
+| [`tools/`](tools) | Python programs that generate reference values |
+| [`trajectories/`](trajectories/README.md) | The CUDA solver, its public header, tests and benchmarks |
+| [`trajectories/validation/`](trajectories/validation/README.md) | The independent CPU solver, accuracy study and numerical tables in `test_data/` |
+| [`docs/`](docs/ARCHITECTURE.md#file-reference) | Source guide, equations, measurements and example images |
+
+The renderer and tests use `-Iinclude` and include headers such as `#include "nullpath/kerr.h"`. The trajectory library exposes its C interface through [`nullpath.h`](trajectories/include/nullpath.h).
+
+The root Makefile writes programs to `bin/`. The two Makefiles under `trajectories/` use their own `build/` directories.
+
+The `render-run`, `render-4k` and `render-long` targets write images to `results/renders/`. Running the renderer directly still writes to the current directory unless you specify `--out`. You can keep local reports in `results/reports/`. The `clean` targets leave both directories in place.
+
+Run `make SM=80 docs` with Doxygen installed to generate the code reference. Open `docs/build/html/index.html` to read it.
+
 ## Explore the solvers
 
-The **[CUDA trajectory solver](trajectories/cuda/nullpath.h)** returns Mino time, latitude, unwrapped azimuth, coordinate time, affine distance and turn counts. The [accuracy study](trajectories/validation/README.md#independent-accuracy-study) compares 56 rays with independent solutions of Hamilton’s equations at fixed radius and at fixed affine time.
+The **[CUDA trajectory solver](trajectories/include/nullpath.h)** returns Mino time, latitude, unwrapped azimuth, coordinate time, affine distance and turn counts. The [accuracy study](trajectories/validation/README.md#independent-accuracy-study) compares 56 rays with independent solutions of Hamilton’s equations at fixed radius and at fixed affine time.
 
 Use `nullpath_trace` to reach a radius, `nullpath_cross` to reach a latitude and `nullpath_sample_affine` to sample one path. On Linux, `make -C trajectories SM=80 build/libnullpath.so` builds the shared library.
 
 Run `make -C trajectories SM=80 benchmark` on an A100 to measure the CUDA kernels and complete host calls. The [numerical guide](docs/KERR_ENDPOINTS.md) explains the equations and compares timings and errors.
 
-The **[Kerr renderer](render.cu)** uses the [Kerr equations](include/bh_kerr.h) even at zero spin. The [architecture guide](docs/ARCHITECTURE.md#integrator-design) explains how it finds the closest approach, disk crossings and sky direction.
+The **[Kerr renderer](src/render.cu)** uses the [Kerr equations](include/nullpath/kerr.h) even at zero spin. The [architecture guide](docs/ARCHITECTURE.md#integrator-design) explains how it finds the closest approach, disk crossings and sky direction.
 
-The **[Schwarzschild demo](schwarzschild_blackhole.cu)** counts how many of 100,000 rays escape. Run `make SM=80 app` on an A100, then `./bin/nullpath`. Set `BH_B_MIN_RS` and `BH_B_MAX_RS` to choose a range of impact parameters in Rs.
+The **[Schwarzschild demo](src/schwarzschild_precompute.cu)** counts how many of 100,000 rays escape. Run `make SM=80 app` on an A100, then `./bin/nullpath`. Set `BH_B_MIN_RS` and `BH_B_MAX_RS` to choose a range of impact parameters in Rs.
 
 The photon sphere lies at 3 M. The impact parameter `b = L/E` has a critical value of 3√3 M. For escaping rays the solver stores the swept angle Δφ and the bend Δφ − π separately. This preserves small bends even when Δφ rounds to π.
 

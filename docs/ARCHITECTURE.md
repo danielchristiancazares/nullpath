@@ -4,54 +4,31 @@ This document describes the architecture, design decisions, and physics conventi
 
 ## Overview
 
-NullPath is a CUDA-accelerated null geodesic integrator and black hole renderer. It traces photon paths through curved spacetime around Schwarzschild (non-rotating) and Kerr (rotating) black holes, producing physically accurate visualizations of gravitational lensing, photon spheres, and accretion disk emission.
+NullPath provides three CUDA programs. The renderer and the trajectory solver each solve the Kerr equations. They share reference data for tests and use different numerical methods.
 
-```
-+------------------+     +-------------------+     +------------------+
-|   Application    |     |    Renderer       |     |   Precompute     |
-| (nullpath demo)  |     |   (render.cu)     |     |   (lookup tables)|
-+--------+---------+     +---------+---------+     +--------+---------+
-         |                         |                        |
-         v                         v                        v
-+--------+---------+     +---------+---------+     +--------+---------+
-|  bh_schwarzschild.h   |  bh_kerr.h        |     |  bh_schwarzschild.h
-|  (Schwarzschild       |  (Kerr metric,    |     |  (geodesic        |
-|   geodesics)          |   geodesics)      |     |   integration)    |
-+--------+---------+     +---------+---------+     +--------+---------+
-         |                         |                        |
-         +-----------+-------------+------------------------+
-                     |
-                     v
-         +-----------+-----------+
-         |      bh_types.h       |
-         |  (GeodesicState,      |
-         |   SchwarzschildMetric,|
-         |   GeodesicLookupTable)|
-         +-----------+-----------+
-                     |
-                     v
-         +-----------+-----------+
-         |     bh_common.h       |
-         |  (constants, helpers, |
-         |   RayStatus, macros)  |
-         +------------------------+
-```
+| Program | Entry point | Implementation |
+| --- | --- | --- |
+| `bin/render` | [Kerr renderer](../src/render.cu) | The camera, disk and sky use the Kerr headers in [`include/nullpath/`](../include/nullpath). |
+| `bin/nullpath` | [Schwarzschild demo](../src/schwarzschild_precompute.cu) | The demo builds a table of scattering angles and answers queries about first arrivals. |
+| `bin/trajectories` | [Trajectory CLI](../trajectories/src/cli.cu) | The CLI calls the public interface in `trajectories/include/`. CUDA kernels live in `trajectories/src/`. |
+
+The [file reference](#file-reference) links to the equations, tests and independent calculations for each program.
 
 ## Module Hierarchy
 
-### Layer 0: Foundation (`bh_common.h`)
+### Layer 0: Foundation (`common.h`)
 
 The base layer providing:
 - **Physical constants**: Pi, epsilon values for numerical stability
 - **Unit system constants**: Schwarzschild radius multiplier (Rs = 2M), photon sphere multiplier (r_ph = 1.5 Rs)
-- **Integrator parameters**: Default step sizes, RK tolerances, step limits
+- **Integrator parameters**: Tolerances for adaptive RK4
 - **Utility functions**: Clamping, safe division, safe sin^2 for pole handling
 - **Ray classification**: `RayStatus` enum (Escaped, Captured, PhotonSphere, Inconclusive)
 - **CUDA error handling**: `BH_CUDA_CHECK` macro
 
 All other modules depend on this layer.
 
-### Layer 1: Type Definitions (`bh_types.h`)
+### Layer 1: Type Definitions (`geodesic_types.h`)
 
 Core data structures used throughout:
 
@@ -63,7 +40,7 @@ Core data structures used throughout:
 
 ### Layer 2: Metric-Specific Physics
 
-#### Schwarzschild (`bh_schwarzschild.h`)
+#### Schwarzschild (`schwarzschild.h`)
 
 Implements geodesic integration in Schwarzschild spacetime:
 - **Hamiltonian**: `hamiltonian_schwarzschild()` computes H = (1/2) g^{uv} p_u p_v (should be ~0 for null geodesics)
@@ -71,7 +48,7 @@ Implements geodesic integration in Schwarzschild spacetime:
 - **Integrator**: `integrateGeodesic()` performs one RK4 step
 - **Closed form**: `schwarzschild_orbit()` returns the fate, turning radius and bending angle of a photon from infinity without integrating
 
-#### Kerr (`bh_kerr.h`)
+#### Kerr (`kerr.h`)
 
 The module provides both Hamilton's equations in Boyer–Lindquist coordinates and Carter's separated equations for the renderer.
 
@@ -86,9 +63,13 @@ The module provides both Hamilton's equations in Boyer–Lindquist coordinates a
 - **Closed form**: `kerr_photon_captured()` returns whether a photon falls into the hole without integrating
 - **Sky**: `kerr_photon_origin()` returns the point of the sky a photon came from, at infinity itself
 
+#### Equatorial crossings
+
+The [disk solver](KERR_DISK.md) solves for the crossing times, radii and radial velocities. The renderer shades the disk and combines the contributions from different orders.
+
 ## Data Flow
 
-### Precomputation Path (schwarzschild_blackhole.cu)
+### Schwarzschild precomputation
 
 ```
 1. Generate impact parameter array b[] (logarithmic spacing around b_crit)
@@ -103,7 +84,7 @@ The module provides both Hamilton's equations in Boyer–Lindquist coordinates a
 5. Build GeodesicLookupTable
 ```
 
-### Rendering Path (render.cu)
+### Rendering
 
 ```
 1. Parse and validate the options, including tile sizes and ray counts.
@@ -112,7 +93,7 @@ The module provides both Hamilton's equations in Boyer–Lindquist coordinates a
    a. Normalize the arriving photon's direction in FP64.
    b. Use the camera's local frame (static or ZAMO) to obtain covariant momenta.
    c. Classify capture from the constants of motion.
-   d. Follow the ray backward and sum emission at eligible crossings of the disk.
+   d. Find equatorial crossing times, evaluate the radius at each event and sum disk emission.
    e. If no crossing emitted light, use black for capture and the sky for escape.
    f. Add the sample to the tile in linear color.
 3. The host sums tiles across passes.
@@ -151,7 +132,7 @@ All lengths are measured in units of M (or equivalently Rs/2). Time has the same
 - Positive axial angular momentum `L = p_phi` follows the disk's sense of rotation.
 - **Impact parameter**: b = L/E = p_phi / (-p_t)
 - **Ingoing rays**: p_r < 0 (decreasing radius)
-- The affine parameter λ increases along the photon's path. The renderer takes positive steps in backward Mino time, `dτ = −dλ/Σ`.
+- The affine parameter λ increases toward the camera. The renderer uses backward Mino time, `dτ = −dλ/Σ`, which increases away from the camera.
 
 ### Hamiltonian Formulation
 
@@ -183,51 +164,18 @@ k4 = f(y_n + h * k3)
 y_{n+1} = y_n + h/6 * (k1 + 2*k2 + 2*k3 + k4)
 ```
 
-### Rays that turn back toward the sky
+### Direct Kerr disk crossings
 
-The renderer solves Carter's equations in backward Mino time. Frame dragging changes the azimuth but leaves the disk crossings unchanged. In units of $M$, let $u=1/r$, $D=(1-u)^2-(1-a^2)u^2$ and $P=E+a(aE-L)u^2$. The radial equation is
+The renderer solves Carter's equations in backward Mino time. Frame dragging changes the azimuth. The axisymmetric disk needs only the radius at each equatorial crossing. The [derivation and measurements](KERR_DISK.md) describe how the renderer computes those radii.
 
-$$
-(u')^2=R(u)=P^2-Ku^2 D.
-$$
-
-For a ray that escapes, the renderer brackets its first turning point $b$ between the camera and the first minimum of $R$. Integrating through the turn in short time steps can amplify a small error in $b$ into a large error in the deflection. Instead, both legs use the same root and the substitution $u=b-s^2$. Factoring $s^2$ out of $R$ removes the singularity. A 16 point Gauss–Legendre rule integrates the time and azimuth from frame dragging. The panels start small near the turn and double in extent toward infinity.
-
-The polar phase $\chi$ advances monotonically, with $\cos\theta=z_{\max}\sin\chi$. The code integrates the time and the residual azimuth by a binomial expansion, accounting for the fast azimuth change near a pole using Cartesian coordinates. Consecutive equatorial crossings occur half a polar period apart. Each crossing has a known time relative to closest approach.
-
-To find the radius at that time, write $y=(b-u)/[-R'(b)]$. Then $(y')^2=y(1+p y+q y^2+r y^3)$ for the coefficients of the factored radial equation. The reciprocal $X=1/y$ satisfies a cubic equation for $(X')^2$. The renderer evaluates the even Taylor series for $y$ close to the turn and repeatedly doubles the time using the tangent formula for the cubic. Differentiating this formula gives the velocity for the Hamiltonian check.
-
-### Rays that fall into the hole
-
-For a captured ray the disk solver uses RK4. It follows $w=1/r$ and the Cartesian direction $n$ in a frame that removes the azimuth from frame dragging. The constants of motion, including Carter's constant K, set the maximum step for each ray. The base step `h_base` comes from `INTEGRATION_STEP_SIZE` (default 0.01).
-
-```
-K     = p_theta^2 + (a E sin(theta) - L / sin(theta))^2
-h_max = h_base / sqrt(K + 3 (a E)^2 + 2 |a (a E - L) E| + E^2)
-```
-
-At a pole the camera chooses the ray's meridian so the azimuthal term vanishes. The energy term keeps the step finite for radial rays. On the inward leg (`dw/dτ > 0`), the solver also caps the step at `(1/r_horizon − w) / (2 dw/dτ)`. This lets it resolve crossings near the horizon even when the spin approaches one.
-
-All modes evolve the ingoing radial momentum $y=(P-w')/D$ with $D=(1-w)^2-(1-a^2)w^2$, $B=a(aE-L)$ and $P=E+Bw^2$. The equations are
-
-$$
-w' = P-Dy, \qquad y'=Kw-2Bwy+(a^2 w-1)y^2.
-$$
-
-Both equations remain regular near the horizon. To initialize the inward branch, use the null constraint to rationalize the numerator, as in the radial Hamiltonian in [section 18.9 of Paper VI](#first-arrivals). In the renderer's variables this gives
-
-$$
-y=\frac{Kw^2}{P+w'},\qquad w'=\Delta w^2 p_r,\qquad
-\Delta=(r-M)^2-(M-a)(M+a).
-$$
-
-The camera and the initial velocity use the same expression for $\Delta$. Both $P$ and $w'$ are positive at the camera for these rays, including those with negative energy in the ergosphere. The radial contribution to the Hamiltonian is $-y(2P-Dy)$. Both the initial momentum and the diagnostic avoid dividing a small difference by $D$.
-
-In FP64, accurate mode compares the increments from one full step and two half steps. It divides each absolute difference by $10^{-12}+10^{-10}\max(|\mathrm{full}|,|\mathrm{half}|)$. If any ratio exceeds one, it retries with a smaller step. On acceptance it also computes three equal substeps. Richardson extrapolation cancels the leading two error terms. The solver carries the rounding residual into the next accepted step, which may grow by at most a factor of two.
+1. Separate the polar motion. The time to the first equatorial crossing and the interval between crossings follow from Carlson's symmetric integral $R_F$.
+2. For a captured photon, express the radial quartic in terms of a cubic centered at a stationary point of the potential. Translate from the camera to each requested time. A test against the inner edge ends the search before the solution can continue into the hole.
+3. For a photon that escapes, bracket its closest approach and refine the root with Halley's method. One $R_F$ gives the time to the turn. Use the same cubic evaluator on either side of that turn.
+4. For each requested crossing, evaluate the cubic with a short series and exact algebraic identities for doubling its argument. Reconstruct the radius once. No intermediate sample of the trajectory is needed.
 
 ### First arrivals
 
-The [first arrival calculations](../include/bh_first_arrival.h) use the stationary geometry in [OpenAI, *Vacuum gravitational collapse VI*, section 18.9](https://github.com/openai/math/blob/main/preprints/Vacuum-gravitational-collapse-VI-Black-hole-formation-and-the-concealment-of-vacuum-singularities-December-30-2026/paper.pdf). The source lies on the past horizon. The receiver measures retarded time at infinity. The image renderer does not use the source or add light to captured rays from it.
+The [first arrival calculations](../include/nullpath/first_arrival.h) use the stationary geometry in [OpenAI, *Vacuum gravitational collapse VI*, section 18.9](https://github.com/openai/math/blob/main/preprints/Vacuum-gravitational-collapse-VI-Black-hole-formation-and-the-concealment-of-vacuum-singularities-December-30-2026/paper.pdf). The source lies on the past horizon. The receiver measures retarded time at infinity. The image renderer does not use the source or add light to captured rays from it.
 
 In Schwarzschild set $x=M/r$, $\beta=b/M$ and $s=\sqrt{1-\beta^2 x^2(1-2x)}$. The sweep $\Phi$ and the delay $T$ relative to a radial ray obey
 
@@ -255,19 +203,19 @@ For small Kerr spin $\chi=a/M$ and source colatitude $\theta$ with $|\cos\theta|
 
 ### Disk crossings and termination
 
-For the RK4 solver, a crossing occurs when `n_z` reaches or passes zero from either side. The solver includes the end of each step and excludes its start. Cubic Hermite interpolation of `n_z` and `w` gives the radius within the step. The solver checks for a crossing before testing whether the ray has passed the disk edge.
-
-Both solvers exclude the camera itself. Every subsequent crossing counts toward `--disk-max-orders`, even in the central gap or beyond 40 M. Only crossings from the innermost stable circular orbit through 40 M contribute disk emission. The search ends when it reaches the requested order, a captured ray moves inward past the inner edge, or an escaping ray moves outward past 40 M. `--no-disk` skips the search.
+The camera itself never counts as a crossing. Every subsequent crossing counts toward `--disk-max-orders`, including those in the central gap or outside 40 M on the way in. Only crossings from the innermost stable circular orbit through 40 M emit light. The search ends at the requested order, inward past the inner edge for capture, or outward past 40 M for escape. `--no-disk` skips this search.
 
 ### Diagnostics
 
-`--check-invariants` measures the null Hamiltonian, energy and axial angular momentum at the camera and after each disk step. A disk step means an accepted RK4 step for a captured ray or an evaluated equatorial crossing for an escaping ray. The solver carries the energy as a constant and reconstructs the angular momentum from the vector and its derivative. Each checkpoint reports the maximum |H|, relative errors in E and L, and the largest number of accepted disk steps for any ray so far in the frame. The report says `camera only` when that count is zero. These checks exclude the final direction on the sky. Accurate mode enables them automatically.
+`--check-invariants` measures the null Hamiltonian, energy and axial angular momentum at the camera and at each evaluated crossing. The solver carries the energy as a constant. At a crossing it uses the conserved axial angular momentum to construct the angular velocity. The radial velocity comes from differentiating the solution. For captured rays the diagnostic uses ingoing momentum, which stays regular at the horizon.
 
-The RK4 solver allows `MAX_INTEGRATION_STEPS` trials per ray, including retries. If it runs out of trials or either solver fails to finish a ray, the renderer marks the sample magenta and reports the number of unfinished rays for the frame.
+Each checkpoint reports the maximum absolute Hamiltonian and relative errors in energy and axial angular momentum. The field `max disk steps/ray` counts the most equatorial crossings evaluated on one ray so far in the frame. It cannot exceed the requested order. Zero gives `camera only`. Accurate mode enables these checks automatically. The checks exclude the final sky direction.
+
+The renderer marks unfinished samples magenta and reports their count for the frame.
 
 ### The Sky
 
-For escaping rays without disk emission, the renderer solves for the polar phase at infinity and restores the azimuth from frame dragging. The public function `kerr_photon_origin()` uses the same calculation for rays that turn. For rays that travel directly to infinity in backward time, it uses Nyström's fifth order method in FP64. `make run-sky` checks directions to 1e-9 rad away from the shadow and allows for increased sensitivity near its edge.
+Only escaping rays without disk emission need a sky direction. The renderer reuses the same radial turn $b$ and substitutes $u=b-s^2$ to remove the singularity there. A Gauss–Legendre rule with 16 nodes integrates the time and the azimuth from frame dragging. The panels double in extent toward infinity. The renderer solves for the polar phase at infinity and restores the azimuth. The public function `kerr_photon_origin()` uses the same calculation for rays that turn. For rays that travel directly to infinity in backward time, it uses Nyström's fifth order method in FP64. `make run-sky` checks directions to 1e-9 rad away from the shadow and allows for increased sensitivity near its edge.
 
 The `gradient` sky runs from north to south, with a bright band in the plane of the disk. The `point` sky is one star straight behind the hole for a camera at azimuth 0. It stays put when the camera moves (`--phi0`, `--turns`), so its Einstein ring opens and closes.
 
@@ -311,15 +259,15 @@ where alpha is the lapse and omega is the frame-dragging angular velocity. The Z
 
 ### Shared equations of motion
 
-Inline functions in the headers let CPU tests and CUDA kernels use the same equations of motion. The renderer supplies its own RK4 steps, crossing tests and disk shading.
+Inline functions in the headers let CPU tests and CUDA kernels use the same equations of motion. The renderer uses the direct solver for disk crossings and handles shading separately.
 
 ### Separate FP32 and FP64 Paths
 
-The renderer integrates captured rays in FP64 by default (`BH_FP64_GEODESIC=1`). Setting `BH_FP64_GEODESIC=0` switches their RK4 steps to FP32 and disables step doubling in every mode. The camera, capture test and all calculations of escaping trajectories remain in FP64. The `render-fast` build enables CUDA fast math independently of the choice of disk precision and camera mode.
+The renderer uses FP64 by default. Setting `BH_FP64_GEODESIC=0` uses FP32 in the cubic duplication for captured rays. The camera, capture test, polar phase and escaping trajectories remain in FP64. The `render-fast` build enables CUDA fast math independently of the choice of disk precision and camera mode.
 
 ### Analytic Metric Derivatives
 
-Rather than using finite differences, `bh_kerr.h` provides closed-form expressions for all partial derivatives of the inverse metric. This:
+Rather than using finite differences, `kerr.h` provides closed-form expressions for all partial derivatives of the inverse metric. This:
 - Eliminates finite-difference errors
 - Reduces numerical noise in momentum evolution
 - Enables more aggressive step sizes
@@ -328,7 +276,7 @@ Rather than using finite differences, `bh_kerr.h` provides closed-form expressio
 
 Rays are traced backward from the camera into the scene (standard in ray tracing). This naturally handles:
 - Gravitational lensing (multiple images map to same sky position)
-- Disk emission (intersections detected during integration)
+- Disk emission at equatorial crossings
 - Shadow computation (rays that never escape = black hole silhouette)
 
 ### Logarithmic Impact Parameter Sampling
@@ -339,30 +287,47 @@ The precomputation kernel uses logarithmic spacing for impact parameters, concen
 
 | File | Purpose |
 |------|---------|
-| `include/bh_common.h` | Constants, utilities, macros |
-| `include/bh_types.h` | Core data structures |
-| `include/bh_schwarzschild.h` | Schwarzschild geodesics |
-| `include/bh_carlson.h` | Real symmetric elliptic integrals, including principal values |
-| `include/bh_kerr.h` | Kerr geodesics, camera models |
-| `schwarzschild_blackhole.cu` | Precomputation demo |
-| `render.cu` | Full black hole renderer |
-| `tests/bh_sanity_test.cu` | Check GPU radii against the turning point cubic and the horizon (`make quick-test`) |
-| `tests/schwarzschild_exact_test.cu` | Closed form against proven values (`make run-exact`) |
-| `tests/schwarzschild_golden.h` | Those values, generated by `tools/make_schwarzschild_golden.py` |
-| `tools/schwarzschild_ref.py` | Independent Schwarzschild reference solver in ball arithmetic |
-| `tests/test_kerr_derivs.cu` | Kerr derivatives and the uncharged [Kerr–Newman Penrose equality](https://github.com/openai/math/blob/main/preprints/The-Kerr-Newman-Penrose-Inequality-for-Axisymmetric-Electrovacuum-Exteriors-October-5-2026/paper.pdf) for the outer horizon |
-| `tests/test_kerr_capture.cu` | Kerr shadow test against published photon orbits (`make run-capture`) |
-| `tests/test_kerr_sky.cu` | Points of the sky behind photons against proven values (`make run-sky`) |
-| `tests/kerr_golden.h` | Those values, generated by `tools/make_kerr_golden.py` |
-| `tests/test_kerr_camera_grid.cu` | Shadow and sky directions against FLINT (`make run-camera-grid`) |
-| `trajectories/validation/test_data/geodesic_reference.dat` | Camera grid and independent values from `make_geodesic_inputs.py` |
-| `trajectories/cuda/nullpath.h` | [CUDA trajectories](../trajectories/README.md) at prescribed radius, latitude or affine time |
-| `trajectories/cuda/endpoints.cu` | [Radial roots, quadrature, polar phase and turn counts](KERR_ENDPOINTS.md) for the CUDA trajectory solver |
-| `trajectories/cuda/affine.cuh` | Sample Kerr trajectories with a change of variable that balances the distances to the nearest poles |
-| `trajectories/validation/hamiltonian.c` | Independent Taylor integration of the canonical momenta in affine time |
-| `tests/render_test.cu` | Check pictures in FP64, FP32 and fast math builds, including distant and polar cameras, disk orders and rapid spin (`make run-picture`) |
-| `tests/kerr_pixels.h` | Expected colors from Carlson elliptic integrals and interval arithmetic in `tools/make_kerr_pixels.py` |
-| `tests/render_cli_test.py` | Check arguments, sample counts, tiles, frame names and invariant reports (`make run-cli`) |
+| [`include/nullpath/common.h`](../include/nullpath/common.h) | Constants, utilities, macros |
+| [`include/nullpath/geodesic_types.h`](../include/nullpath/geodesic_types.h) | Core data structures |
+| [`include/nullpath/schwarzschild.h`](../include/nullpath/schwarzschild.h) | Schwarzschild geodesics |
+| [`include/nullpath/carlson.h`](../include/nullpath/carlson.h) | Real symmetric elliptic integrals, including principal values |
+| [`include/nullpath/kerr.h`](../include/nullpath/kerr.h) | Kerr geodesics, camera models, radial turn and sky direction |
+| [`include/nullpath/kerr_disk.h`](../include/nullpath/kerr_disk.h) | Equatorial crossings of captured and escaping photons |
+| [`include/nullpath/first_arrival.h`](../include/nullpath/first_arrival.h) | First arrivals in Schwarzschild and at small Kerr spin |
+| [`src/schwarzschild_precompute.cu`](../src/schwarzschild_precompute.cu) | Precomputation demo |
+| [`src/render.cu`](../src/render.cu) | Full black hole renderer |
+
+### Renderer and geometry tests
+
+| File | Purpose |
+| --- | --- |
+| [`tests/schwarzschild/test_precompute.cu`](../tests/schwarzschild/test_precompute.cu) | Check GPU radii against the turning point cubic and the horizon (`make quick-test`) |
+| [`tests/schwarzschild/test_scattering.cu`](../tests/schwarzschild/test_scattering.cu) | Closed form against proven values (`make run-exact`) |
+| [`tests/fixtures/schwarzschild_scattering.h`](../tests/fixtures/schwarzschild_scattering.h) | Those values, generated by [`tools/make_schwarzschild_scattering.py`](../tools/make_schwarzschild_scattering.py) |
+| [`tools/schwarzschild_ref.py`](../tools/schwarzschild_ref.py) | Independent Schwarzschild reference solver in ball arithmetic |
+| [`tests/kerr/test_derivatives.cu`](../tests/kerr/test_derivatives.cu) | Kerr derivatives and the uncharged [Kerr–Newman Penrose equality](https://github.com/openai/math/blob/main/preprints/The-Kerr-Newman-Penrose-Inequality-for-Axisymmetric-Electrovacuum-Exteriors-October-5-2026/paper.pdf) for the outer horizon |
+| [`tests/kerr/test_capture.cu`](../tests/kerr/test_capture.cu) | Kerr shadow test against published photon orbits (`make run-capture`) |
+| [`tests/kerr/test_sky.cu`](../tests/kerr/test_sky.cu) | Points of the sky behind photons against proven values (`make run-sky`) |
+| [`tests/fixtures/kerr_sky.h`](../tests/fixtures/kerr_sky.h) | Those values, generated by [`tools/make_kerr_sky.py`](../tools/make_kerr_sky.py) |
+| [`tests/kerr/test_camera_grid.cu`](../tests/kerr/test_camera_grid.cu) | Shadow and sky directions against FLINT (`make run-camera-grid`) |
+| [`tests/renderer/test_picture.cu`](../tests/renderer/test_picture.cu) | Check pictures in FP64, FP32 and fast math builds, including distant and polar cameras, disk orders and rapid spin (`make run-picture`) |
+| [`tests/fixtures/kerr_crossings.h`](../tests/fixtures/kerr_crossings.h) | Times, radii and directions from independent inversion of the radial integral in [`tools/make_kerr_crossings.py`](../tools/make_kerr_crossings.py) |
+| [`tests/fixtures/kerr_pixels.h`](../tests/fixtures/kerr_pixels.h) | Expected colors from Carlson elliptic integrals and interval arithmetic in [`tools/make_kerr_pixels.py`](../tools/make_kerr_pixels.py) |
+| [`tests/renderer/test_cli.py`](../tests/renderer/test_cli.py) | Check arguments, sample counts, tiles, frame names and invariant reports (`make run-cli`) |
+
+### Trajectories and independent checks
+
+| File | Purpose |
+| --- | --- |
+| [`trajectories/validation/test_data/geodesic_reference.dat`](../trajectories/validation/test_data/geodesic_reference.dat) | Camera grid and independent values from [`tools/make_camera_grid.py`](../tools/make_camera_grid.py) |
+| [`trajectories/include/nullpath.h`](../trajectories/include/nullpath.h) | [CUDA trajectories](../trajectories/README.md) at prescribed radius, latitude or affine time |
+| [`trajectories/src/endpoints.cu`](../trajectories/src/endpoints.cu) | [Radial roots, quadrature, polar phase and turn counts](KERR_ENDPOINTS.md) for the CUDA trajectory solver |
+| [`trajectories/src/affine.cuh`](../trajectories/src/affine.cuh) | Sample Kerr trajectories with a change of variable that balances the distances to the nearest poles |
+| [`trajectories/validation/src/hamiltonian.c`](../trajectories/validation/src/hamiltonian.c) | Independent Taylor integration of the canonical momenta in affine time |
+| [`trajectories/tests/`](../trajectories/tests) | Tests of Carlson integrals, endpoints, sky directions and affine samples |
+| [`trajectories/benchmarks/benchmark.cu`](../trajectories/benchmarks/benchmark.cu) | Timings for CUDA kernels and complete host calls |
+| [`trajectories/validation/tests/`](../trajectories/validation/tests) | Tests of the CPU solver, grids and error reports |
+| [`trajectories/validation/accuracy.py`](../trajectories/validation/accuracy.py) | Independent integration at increasing precision |
 
 ## References
 

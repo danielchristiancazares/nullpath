@@ -1,6 +1,6 @@
 # Compare the CUDA affine sampler with independent Hamiltonian integration.
 
-.PHONY: all clean test test-validator install native benchmark demo
+.PHONY: all clean test test-validator install native benchmark demo format lint docs integration help
 
 # Compiler settings
 CC = gcc
@@ -13,25 +13,11 @@ NVCC = nvcc
 SM ?= 89
 NVFLAGS = -O3 -arch=sm_$(SM) -std=c++17 --fmad=false --prec-div=true --prec-sqrt=true --ftz=false
 
-# Directories
 BUILD_DIR = build
-SRC_DIR = .
-INCLUDE_DIR = .
-
-
-# Source files
-CORE_SRCS = gkval_core.c gkval_io.c
-VALIDATOR_SRCS = gkval_validator.c gkval_adapters.c hamiltonian.c
-CLI_SRCS = gkval_cli.c
-ALL_SRCS = $(CORE_SRCS) $(VALIDATOR_SRCS) $(CLI_SRCS)
-TEST_SRCS = gkval_fail_window_test.c
-
-# Object files
-CORE_OBJS = $(CORE_SRCS:%.c=$(BUILD_DIR)/%.o)
-VALIDATOR_OBJS = $(VALIDATOR_SRCS:%.c=$(BUILD_DIR)/%.o)
-CLI_OBJS = $(CLI_SRCS:%.c=$(BUILD_DIR)/%.o)
-ALL_OBJS = $(ALL_SRCS:%.c=$(BUILD_DIR)/%.o)
-TEST_OBJS = $(TEST_SRCS:%.c=$(BUILD_DIR)/%.o)
+INCLUDES = -Iinclude -I../include
+CORE_OBJS = $(BUILD_DIR)/gkval_core.o $(BUILD_DIR)/gkval_io.o
+VALIDATOR_OBJS = $(BUILD_DIR)/gkval_validator.o $(BUILD_DIR)/gkval_adapters.o $(BUILD_DIR)/hamiltonian.o
+CLI_OBJ = $(BUILD_DIR)/gkval_cli.o
 
 # Targets
 GKVAL_CLI = $(BUILD_DIR)/gkval
@@ -60,32 +46,41 @@ $(LIBGKVAL_VALIDATOR): $(VALIDATOR_OBJS) $(LIBGKVAL_CORE)
 native: $(REFERENCE_TEST)
 	./$(REFERENCE_TEST)
 
-$(GKVAL_CLI): $(CLI_OBJS) $(LIBGKVAL_VALIDATOR) $(LIBGKVAL_CORE) $(BUILD_DIR)/endpoints.o
+$(GKVAL_CLI): $(CLI_OBJ) $(LIBGKVAL_VALIDATOR) $(LIBGKVAL_CORE) $(BUILD_DIR)/endpoints.o
 	$(NVCC) $(NVFLAGS) -o $@ $(filter %.o,$^) $(filter %.a,$^) $(LDFLAGS)
 
 # CUDA object compilation
-$(BUILD_DIR)/endpoints.o: ../cuda/endpoints.cu ../cuda/nullpath.h ../cuda/motion.cuh ../cuda/affine.cuh | $(BUILD_DIR)
-	$(NVCC) $(NVFLAGS) -dc $< -o $@
+$(BUILD_DIR)/endpoints.o: ../src/endpoints.cu ../include/nullpath.h ../src/motion.cuh ../src/affine.cuh | $(BUILD_DIR)
+	$(NVCC) $(NVFLAGS) -I../include -dc $< -o $@
 
-# Object file compilation
-$(BUILD_DIR)/%.o: $(SRC_DIR)/%.c | $(BUILD_DIR)
-	$(CC) $(CFLAGS) -I$(INCLUDE_DIR) -c $< -o $@
+# Keep the CPU tests independent of CUDA. GCC records each object's header dependencies.
+vpath %.c src tests
+$(BUILD_DIR)/%.o: %.c | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(INCLUDES) -MMD -MP -c $< -o $@
+
+-include $(wildcard $(BUILD_DIR)/*.d)
 
 # Installation
 install: all
 	install -D $(GKVAL_CLI) /usr/local/bin/gkval
 	install -D $(LIBGKVAL_CORE) /usr/local/lib/libgkval_core.a
 	install -D $(LIBGKVAL_VALIDATOR) /usr/local/lib/libgkval_validator.a
-	install -D gkval_core.h /usr/local/include/gkval_core.h
-	install -D gkval_validator.h /usr/local/include/gkval_validator.h
-	install -D gkval_adapters.h /usr/local/include/gkval_adapters.h
+	install -D include/gkval_core.h /usr/local/include/gkval_core.h
+	install -D include/gkval_validator.h /usr/local/include/gkval_validator.h
+	install -D include/gkval_adapters.h /usr/local/include/gkval_adapters.h
+
+$(GRID_TEST): $(BUILD_DIR)/test_grid.o $(BUILD_DIR)/gkval_adapters.o $(BUILD_DIR)/hamiltonian.o
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+
+$(FAILWIN_TEST): $(BUILD_DIR)/test_fail_window.o $(CORE_OBJS) $(BUILD_DIR)/gkval_validator.o
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
 # Testing
 test-validator: $(FAILWIN_TEST) $(GRID_TEST)
 	./$(FAILWIN_TEST)
 	./$(GRID_TEST)
 
-$(REFERENCE_TEST): $(BUILD_DIR)/gkval_reference_test.o $(BUILD_DIR)/hamiltonian.o
+$(REFERENCE_TEST): $(BUILD_DIR)/test_hamiltonian.o $(BUILD_DIR)/hamiltonian.o
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
 test: all test-validator native
@@ -122,14 +117,14 @@ benchmark: all
 
 # Development utilities
 format:
-	clang-format -i *.c *.h
+	clang-format -i src/*.c tests/*.c include/*.h
 
 lint:
-	cppcheck --enable=all --std=c99 *.c *.h
+	cppcheck --enable=all --std=c99 $(INCLUDES) src/*.c tests/*.c include/*.h
 
 # Documentation generation
 docs:
-	doxygen Doxyfile || echo "Install doxygen to generate documentation"
+	$(MAKE) -C ../.. SM=$(SM) docs
 
 # Clean build artifacts
 clean:
@@ -167,20 +162,3 @@ help:
 	@echo "  make demo                    # Interactive demo"
 	@echo "  make benchmark              # Performance testing"
 	@echo "  make integration            # Install to parent project"
-
-# Dependencies
-$(BUILD_DIR)/gkval_core.o: gkval_core.c gkval_core.h
-$(BUILD_DIR)/gkval_io.o: gkval_io.c gkval_core.h gkval_validator.h
-$(BUILD_DIR)/gkval_validator.o: gkval_validator.c gkval_validator.h gkval_core.h gkval_adapters.h gkval_options.h
-$(BUILD_DIR)/gkval_adapters.o: gkval_adapters.c gkval_adapters.h gkval_validator.h gkval_core.h
-$(BUILD_DIR)/gkval_cli.o: gkval_cli.c gkval_core.h gkval_validator.h gkval_adapters.h gkval_options.h
-$(BUILD_DIR)/gkval_grid_test.o $(BUILD_DIR)/gkval_adapters.o: ../cuda/nullpath.h
-$(BUILD_DIR)/gkval_grid_test.o: gkval_grid_test.c gkval_adapters.h gkval_validator.h gkval_core.h
-$(BUILD_DIR)/gkval_fail_window_test.o: gkval_core.h gkval_validator.h gkval_adapters.h
-$(GRID_TEST): $(BUILD_DIR)/gkval_grid_test.o $(BUILD_DIR)/gkval_adapters.o $(BUILD_DIR)/hamiltonian.o
-	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
-
-$(FAILWIN_TEST): $(TEST_OBJS) $(CORE_OBJS) $(BUILD_DIR)/gkval_validator.o
-	$(CC) $(CFLAGS) -o $@ $(TEST_OBJS) $(CORE_OBJS) $(BUILD_DIR)/gkval_validator.o $(LDFLAGS)
-
-$(BUILD_DIR)/hamiltonian.o $(BUILD_DIR)/gkval_reference_test.o $(BUILD_DIR)/gkval_adapters.o: hamiltonian.h

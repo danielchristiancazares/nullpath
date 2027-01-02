@@ -1,0 +1,23 @@
+/**
+ * @mainpage NullPath code reference
+ *
+ * @section programs Programs
+ *
+ * - @ref render.cu "Render an image" with the @ref kerr.h "Kerr camera" and
+ *   @ref kerr_disk.h "direct disk solver".
+ * - @ref schwarzschild_precompute.cu "Compute a table of light deflections"
+ *   with the @ref schwarzschild.h "Schwarzschild equations" or query
+ *   @ref first_arrival.h "first arrivals".
+ * - @ref cli.cu "Trace a batch of photons" to a radius, latitude or affine time.
+ *
+ * @section library Trajectory library
+ *
+ * Start with the @ref nullpath.h "public C and C++ interface". The
+ * @ref endpoints.cu "CUDA solver" uses the @ref affine.cuh "affine sampler"
+ * to return samples at prescribed times.
+ *
+ * @section validation Independent checks
+ *
+ * The @ref gkval_cli.c "validator" compares CUDA samples with an independent
+ * @ref hamiltonian.c "Hamiltonian solver" on the CPU.
+ */

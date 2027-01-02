@@ -16,7 +16,7 @@ $$
 
 ## Prescribed radius
 
-The [endpoint solver](../trajectories/cuda/endpoints.cu) finds the exterior minimum $b$ of $U$ from the quadratic factor of $U'$. A negative minimum separates the two allowed radial regions. The solver brackets the simple zero $v$ on the launch side of $b$ and uses Halley steps. To retain the rounding residual, it inverts the Taylor expansion at the last estimate $u$. With $q=U(u)/U'(u)$, the result is $v=u-q-q^2 U''(u)/(2U'(u))+O(q^3)$. A double zero has its own orbit code.
+The [endpoint solver](../trajectories/src/endpoints.cu) finds the exterior minimum $b$ of $U$ from the quadratic factor of $U'$. A negative minimum separates the two allowed radial regions. The solver brackets the simple zero $v$ on the launch side of $b$ and uses Halley steps. To retain the rounding residual, it inverts the Taylor expansion at the last estimate $u$. With $q=U(u)/U'(u)$, the result is $v=u-q-q^2 U''(u)/(2U'(u))+O(q^3)$. A double zero has its own orbit code.
 
 Near a spherical photon orbit, rounding the coefficients first can change the sign of $U(b)$. Here the solver evaluates the polynomial from the original inputs with a leading double and a residual carried in two more doubles. If $b=b_h+b_l$, stationarity gives
 
@@ -218,7 +218,7 @@ On a radial orbit with a turn, $X=A/x$ obeys $X'^2=X^3+BX^2+ACX+A^2e$. The solve
 
 ## Prescribed affine time
 
-The [affine sampler](../trajectories/cuda/affine.cuh) advances both signed velocities through turns. It applies the [Biermann–Weierstrass formula, equation 28 of Cieślik, Hackmann and Mach (2023)](https://arxiv.org/pdf/2305.07771#page=6) locally. For either quartic $x'^2=f(x)$, let $s$ be the Mino step and define
+The [affine sampler](../trajectories/src/affine.cuh) advances both signed velocities through turns. It applies the [Biermann–Weierstrass formula, equation 28 of Cieślik, Hackmann and Mach (2023)](https://arxiv.org/pdf/2305.07771#page=6) locally. For either quartic $x'^2=f(x)$, let $s$ be the Mino step and define
 
 $$
 W=s^2\wp(s),\quad P=-s^3\wp'(s)/2,\quad
@@ -296,7 +296,7 @@ make -C trajectories/validation SM=80 test native
 make -C trajectories SM=80 accuracy
 ```
 
-The [benchmark](../trajectories/tests/benchmark.cu) uses CUDA events for the kernel with arrays already on the GPU. A host clock measures the public API including allocation, transfers, synchronization and cleanup. Each invocation warms up three times and prints the median of eleven measurements.
+The [benchmark](../trajectories/benchmarks/benchmark.cu) uses CUDA events for the kernel with arrays already on the GPU. A host clock measures the public API including allocation, transfers, synchronization and cleanup. Each invocation warms up three times and prints the median of eleven measurements.
 
 We compared both methods on one Colab NVIDIA A100 SXM4 40 GB with CUDA 13.0.88. Both used `-O3 -arch=sm_80 -std=c++17 --fmad=false` and 128 threads per block. The previous solver used 10 and 21 Gauss–Kronrod nodes, approximated a positive minimum by its local quadratic and expanded the polar integrals in powers of $kg$. The previous affine sampler used 16 nodes on every step with $h_{\max}=7/(9A+16B)$. The host code and inputs stayed the same.
 
@@ -337,9 +337,9 @@ The CUDA tests also check [291 independent endpoints](../trajectories/validation
 
 The first batch used $x=(i+0.5)/64$, $a=-0.997+1.994x$, $Q=27\pm10^{-3-12x}$, with the next representable value on the requested side if rounding gave 27. It used the same endpoints as the timed batch near capture. Increasing quadrature order confirmed the rounded reference coordinates.
 
-The [CUDA tests](../trajectories/tests/endpoints.cu) also include a ray with $L=10^{-14}$ that passes close to the axis, a polar turn at the target, a latitude just north of launch, and adjacent values of $Q$ at the largest binary64 spin below one. The orbits with adjacent $Q$ make 87 and 68 polar turns. The [uniform affine grid](../trajectories/validation/README.md#uniform-affine-grids) matched the CPU solver bit for bit at all 4,096 times.
+The [CUDA tests](../trajectories/tests/test_endpoints.cu) also include a ray with $L=10^{-14}$ that passes close to the axis, a polar turn at the target, a latitude just north of launch, and adjacent values of $Q$ at the largest binary64 spin below one. The orbits with adjacent $Q$ make 87 and 68 polar turns. The [uniform affine grid](../trajectories/validation/README.md#uniform-affine-grids) matched the CPU solver bit for bit at all 4,096 times.
 
-These measurements apply to the stated inputs. The [renderer](../render.cu) uses a separate solver.
+These measurements apply to the stated inputs. The [renderer](../src/render.cu) uses a separate solver.
 
 ## Related work
 

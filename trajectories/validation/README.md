@@ -13,11 +13,13 @@ Use `SM=80` for an A100 and `SM=89` for an L4. The GPU tests use the current CUD
 
 ## Camera rays
 
-[The generator](test_data/make_geodesic_inputs.py) selects four spins, two inclinations and six directions on the camera screen. Seven impact parameters bracket the edge of the shadow at 1000 M. An eighth ray starts outward at 10 M. The estimate of the shadow size only places the rays. [FLINT](../../tools/make_kerr_golden.py) determines capture from the roots of the radial polynomial and computes both sky coordinates using 200 bits of working precision.
+[The generator](../../tools/make_camera_grid.py) selects four spins, two inclinations and six directions on the camera screen. Seven impact parameters bracket the edge of the shadow at 1000 M. An eighth ray starts outward at 10 M. The estimate of the shadow size only places the rays. [FLINT](../../tools/make_kerr_sky.py) determines capture from the roots of the radial polynomial and computes both sky coordinates using 200 bits of working precision.
 
 The data start with a row count. Each row gives spin, camera radius, polar angle in radians, axial angular momentum, polar momentum, sign of radial momentum, whether the ray reaches the sky, μ and φ. For a captured photon the last two columns are unused. The camera looks backward, so the CUDA test reverses the sign of the azimuth. At an initial polar extremum, rounding Q can change the recovered polar speed by the square root of the roundoff. The CUDA test allows 10⁻⁸ there and 10⁻¹⁰ elsewhere.
 
-The [elliptic integral generator](test_data/make_elliptic_reference.py) evaluates the 5,000 Carlson inputs separately. The validator also checks scaling and special values. Ordinary tests read the supplied values. `make -C trajectories SM=80 reference-data` regenerates both sets with `python-flint`.
+The [elliptic integral generator](../../tools/make_elliptic_reference.py) evaluates the 5,000 Carlson inputs separately. The validator also checks scaling and special values. Ordinary tests read the supplied values. `make -C trajectories SM=80 reference-data` regenerates both sets with `python-flint`.
+
+For exploratory work, run [`python tools/make_trajectory_cases.py`](../../tools/make_trajectory_cases.py) from the repository root with NumPy and Matplotlib installed. It writes sample parameters and a coverage plot to `trajectories/build/`. The tests read only the tables in `test_data/`.
 
 ## Uniform affine grids
 
@@ -32,7 +34,7 @@ make SM=80 test
 
 The example starts at 100 M, turns near 4.97 M and returns outward. The inverse radius 0.1 selects the initial direction. The grid controls how far the solver follows the photon. The example ends at affine parameter 110, before the photon returns to 10 M.
 
-The [CPU solver](hamiltonian.c) expands Hamilton’s equations in affine time to order 20, evolving r, μ, pᵣ, pμ, t and φ. It shortens the last step to end at each requested sample. [CUDA](../cuda/affine.cuh) advances u and μ in Mino time with the Biermann–Weierstrass formula. It [moves the quadrature nodes](../../docs/KERR_ENDPOINTS.md#choose-the-step-and-the-quadrature-nodes-together) according to the distances to the horizon, infinity and the spin axis. It uses 16 Gauss–Legendre nodes for full steps and eight for short corrections. Both solvers calculate the same five fields at the same binary64 times.
+The [CPU solver](src/hamiltonian.c) expands Hamilton’s equations in affine time to order 20, evolving r, μ, pᵣ, pμ, t and φ. It shortens the last step to end at each requested sample. [CUDA](../src/affine.cuh) advances u and μ in Mino time with the Biermann–Weierstrass formula. It [moves the quadrature nodes](../../docs/KERR_ENDPOINTS.md#choose-the-step-and-the-quadrature-nodes-together) according to the distances to the horizon, infinity and the spin axis. It uses 16 Gauss–Legendre nodes for full steps and eight for short corrections. Both solvers calculate the same five fields at the same binary64 times.
 
 The default profile checks absolute and relative tolerances and limits differences to two units in the last place (ULPs). The `bitexact` profile requires identical binary64 representations, including signed zeros. Both reject nonfinite values. The tests run in a fresh subdirectory of `build/`. Manual runs write their settings and results to `runs/`. When a comparison fails, `fail_windows/` holds the values around the first mismatch. Each validation recomputes the trajectory. Use `init` to create a fresh run. Version 2 of the manifest omits the old external solver fields.
 
@@ -63,7 +65,7 @@ The CUDA build targeted `SM=80`. The camera test classified all 384 photons corr
 
 The endpoint tests also cover the nearest binary64 values of Q on both sides of two critical orbits at 3 M. For zero spin use L = 2 and Q = 23 at the boundary. For spin 0.9 use L = −1.8 and Q = 27. The smaller neighboring value plunges and the larger one returns. The solver reports the double root itself as critical.
 
-The [CUDA tests](../tests/endpoints.cu) also sample those four neighbors at prescribed affine times. The stored values come from canonical Hamiltonian integration at 70 and 84 decimal digits. Other cases check the last representable affine time before the Schwarzschild horizon, a photon confined close to the spin axis, and a partial CUDA block. The tests require each of those coordinates to agree within two ULPs.
+The [CUDA tests](../tests/test_endpoints.cu) also sample those four neighbors at prescribed affine times. The stored values come from canonical Hamiltonian integration at 70 and 84 decimal digits. Other cases check the last representable affine time before the Schwarzschild horizon, a photon confined close to the spin axis, and a partial CUDA block. The tests require each of those coordinates to agree within two ULPs.
 
 ## Additional endpoints
 

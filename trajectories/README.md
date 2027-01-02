@@ -21,7 +21,7 @@ Both rows describe the same photon. It starts at 100 M and meets the sphere at 1
 
 ## Input and output
 
-Give one row per ray on standard input. Blank lines and lines beginning with `#` are ignored. Each mode prints a header followed by rows in input order. The [public header](cuda/nullpath.h) declares the host functions and their array types. C++ callers use the namespace `nullpath`. C callers can use `nullpath_sample_affine` directly. A CUDA error applies to a whole batch. Each orbit code describes one ray.
+Give one row per ray on standard input. Blank lines and lines beginning with `#` are ignored. Each mode prints a header followed by rows in input order. The [public header](include/nullpath.h) declares the host functions and their array types. Compile callers from the repository root with `-Itrajectories/include` and `#include "nullpath.h"`. C++ callers use the namespace `nullpath`. C callers can use `nullpath_sample_affine` directly. A CUDA error applies to a whole batch. Each orbit code describes one ray.
 
 Lengths use M = 1 and the photon has energy E = 1. Choose finite endpoints outside the event horizon. Set `u0` to the initial inverse radius 1/r, `mu0` to cos θ and `a` to the signed spin with |a| < 1. `L` is the axial angular momentum and `Q` is the Carter constant, which can be negative. In Boyer–Lindquist coordinates,
 
@@ -84,7 +84,7 @@ The positive codes use the numbering in [Dexter and Agol (2009), Table 1](https:
 
 ## How the solver works
 
-The [endpoint solver](cuda/endpoints.cu) separates the motion using Mino time τ. Define K = Q + (L − a)² and C = Q + L² − a². The affine parameter λ satisfies dλ/dτ = r² + a²μ².
+The [endpoint solver](src/endpoints.cu) separates the motion using Mino time τ. Define K = Q + (L − a)² and C = Q + L² − a². The affine parameter λ satisfies dλ/dτ = r² + a²μ².
 
 ```text
 (du/dτ)² = 1 − C u² + 2 K u³ − a² Q u⁴
@@ -95,14 +95,14 @@ For a ray that turns, the solver finds the one radial zero the photon can reach.
 
 The solver follows the polar phase through each latitude turn. It separates the mean squared speed from the oscillation to keep phase errors small over many turns. It calculates the rapid change in azimuth near the axis as the angle around an ellipse. The remaining rates stay finite as L approaches zero. A prescribed latitude fixes the phase first. On an orbit with a radial turn, the solver then doubles the time from the turn using the tangent formula for a cubic. The radial integrals give an independent check on the event time.
 
-The [affine sampler](cuda/affine.cuh) uses the Biermann–Weierstrass formula to advance both coordinates and their signed velocities in Mino time. The sampler estimates how fast the photon moves toward or away from the horizon, infinity and the axis. It [chooses the quadrature nodes and step size together](../docs/KERR_ENDPOINTS.md#choose-the-step-and-the-quadrature-nodes-together) and corrects the final step to land at the requested affine time. The [renderer](../render.cu) uses a separate solver for images.
+The [affine sampler](src/affine.cuh) uses the Biermann–Weierstrass formula to advance both coordinates and their signed velocities in Mino time. The sampler estimates how fast the photon moves toward or away from the horizon, infinity and the axis. It [chooses the quadrature nodes and step size together](../docs/KERR_ENDPOINTS.md#choose-the-step-and-the-quadrature-nodes-together) and corrects the final step to land at the requested affine time. The [renderer](../src/render.cu) uses a separate solver for images.
 
 ## Verification
 
 From the root, `make SM=80 run-trajectories` checks Carlson integrals, the eight radial classes, the camera grid, branch selection, 291 independent endpoints, latitude crossings and affine samples. `make SM=80 run-camera-grid` runs the renderer’s camera checks on the CPU after compilation.
 
-Run `make -C trajectories SM=80 benchmark` to time seven batches on an A100. The program reports time in the CUDA kernel and time for the entire host call separately. See [the equations, measurements and accuracy comparisons](../docs/KERR_ENDPOINTS.md).
+Run `make -C trajectories SM=80 benchmark` to time [seven batches](benchmarks/benchmark.cu) on an A100. The program reports time in the CUDA kernel and time for the entire host call separately. See [the equations, measurements and accuracy comparisons](../docs/KERR_ENDPOINTS.md).
 
 The [validation guide](validation/README.md) explains the independent calculations and the 56 ray study. To regenerate the camera and elliptic values, install `python-flint` and run `make -C trajectories SM=80 reference-data`. This replaces the fixtures under `validation/test_data/`.
 
-The [symmetric integrals](../include/bh_carlson.h) follow [Carlson (1995)](https://arxiv.org/abs/math/9409227). The Schwarzschild solver and the CUDA tests use the same implementation of $R_F$. The Kerr solver computes its own radial and polar integrals.
+The [symmetric integrals](../include/nullpath/carlson.h) follow [Carlson (1995)](https://arxiv.org/abs/math/9409227). The Schwarzschild solver and the CUDA tests use the same implementation of $R_F$. The Kerr solver computes its own radial and polar integrals.
